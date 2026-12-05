@@ -37,7 +37,7 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	do.ProvideValue(i, log)
 
 	// BPF Manager: pulls in eBPF program; needs CAP_BPF + CAP_NET_ADMIN.
-	bpfMgr, err := bpf.New(log, bpf.Options{CTMapSize: cfg.CTMapSize})
+	bpfMgr, err := bpf.New(log, bpf.Options{CTMapSize: cfg.CTMapSize, PinDir: cfg.BPFPinDir})
 	if err != nil {
 		return fmt.Errorf("bpf manager: %w", err)
 	}

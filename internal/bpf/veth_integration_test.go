@@ -3,11 +3,13 @@
 package bpf_test
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +323,99 @@ u.bind(("%s", %d)); u.sendto(b"leak%d", ("%s", 4444))`, nsIP, port, port, otherI
 	if reachable(7072) {
 		t.Error("legacy policy: udp packet to unexposed port 7072 opened a path to its source")
 	}
+}
+
+// TestPinnedStateSurvivesRestart stops and restarts the manager with a pin
+// directory: the policy must stay enforced while no daemon runs, and the new
+// manager must adopt the links and keep swapping policies on them.
+func TestPinnedStateSurvivesRestart(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root (CAP_BPF + CAP_NET_ADMIN); run via task test:integration")
+	}
+	pinDir := fmt.Sprintf("/sys/fs/bpf/blocky-test-%d", os.Getpid())
+	t.Cleanup(func() { _ = bpf.Cleanup(pinDir) })
+	opts := bpf.Options{PinDir: pinDir}
+	m, err := bpf.New(zerolog.Nop(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, host := vethNetns(t)
+	listen(t, hostIP, 8080)
+	listen(t, hostIP, 9090)
+	check := func(step string, want map[int]bool) {
+		t.Helper()
+		for port, ok := range want {
+			if got := connects(ns, hostIP, port); got != ok {
+				t.Errorf("%s: connect to :%d = %v, want %v", step, port, got, ok)
+			}
+		}
+	}
+
+	pol := types.Policy{Exact: []string{"example.com"}, Suffix: []string{"example.org"}, Ports: []uint16{8080, 53},
+		Resolvers: []string{hostIP}, Inbound: []string{"7070/tcp", "7070/udp"}}
+	if err := m.Attach(host.Index, pol); err != nil {
+		t.Fatal(err)
+	}
+	gen := func() uint32 {
+		t.Helper()
+		mp, err := ebpf.LoadPinnedMap(filepath.Join(pinDir, "policy_meta"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = mp.Close() }()
+		var meta [12]byte // policy_meta_t: 5 u8, 3 pad, u32 gen
+		if err := mp.Lookup(uint32(host.Index), &meta); err != nil {
+			t.Fatal(err)
+		}
+		return binary.LittleEndian.Uint32(meta[8:])
+	}
+	before := gen()
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("daemon stopped", map[int]bool{8080: true, 9090: false})
+
+	m, err = bpf.New(zerolog.Nop(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if got := m.Restored(); len(got) != 1 || got[0] != host.Index {
+		t.Fatalf("Restored = %v, want [%d]", got, host.Index)
+	}
+	check("restarted", map[int]bool{8080: true, 9090: false})
+	// The reconciler re-applies every policy after a restart. A new gen
+	// would orphan the pinned ct entries and cut open tcp/443 flows.
+	if err := m.Attach(host.Index, pol); err != nil {
+		t.Fatal(err)
+	}
+	if after := gen(); after != before {
+		t.Errorf("re-applying the restored policy moved gen %d -> %d", before, after)
+	}
+	// A reused gen would let the swap delete the rule it just rewrote (8080).
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080, 9090}}); err != nil {
+		t.Fatal(err)
+	}
+	check("swapped after restart", map[int]bool{8080: true, 9090: true})
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{9090}}); err != nil {
+		t.Fatal(err)
+	}
+	check("swapped again", map[int]bool{8080: false, 9090: true})
+
+	if err := m.Detach(host.Index); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err = bpf.New(zerolog.Nop(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Restored(); len(got) != 0 {
+		t.Errorf("Restored after Detach = %v, want none", got)
+	}
+	check("detached", map[int]bool{8080: true, 9090: true})
 }
 
 func waitEvent(t *testing.T, m *bpf.Manager, what string, match func(types.FlowEvent) bool) {

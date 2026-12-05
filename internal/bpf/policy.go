@@ -1,6 +1,7 @@
 package bpf
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -34,14 +35,39 @@ type policyMap interface {
 }
 
 // generation records what was written under one gen, so it can be deleted
-// without iterating the maps.
+// without iterating the maps and an identical rewrite can be skipped.
 type generation struct {
 	gen       uint32
-	exact     int
+	exact     int // entries written so far, for deleteGen
 	suffix    int
 	ports     []uint16
 	resolvers []uint32
 	inbound   []blockyBPFInboundKeyT
+
+	// The policy itself, to compare with a rewrite. ports, resolvers and
+	// inbound are sorted; meta.Gen is gen.
+	exactNames, suffixNames []string
+	meta                    blockyBPFPolicyMetaT
+}
+
+func (g *generation) sortSets() {
+	slices.Sort(g.ports)
+	slices.Sort(g.resolvers)
+	slices.SortFunc(g.inbound, func(a, b blockyBPFInboundKeyT) int {
+		return cmp.Or(cmp.Compare(a.Proto, b.Proto), cmp.Compare(a.Port, b.Port))
+	})
+}
+
+// samePolicy reports whether g and o enforce the same thing, gens aside.
+func (g generation) samePolicy(o generation) bool {
+	gm, om := g.meta, o.meta
+	gm.Gen, om.Gen = 0, 0
+	sameInbound := slices.EqualFunc(g.inbound, o.inbound, func(a, b blockyBPFInboundKeyT) bool {
+		return a.Port == b.Port && a.Proto == b.Proto
+	})
+	return gm == om && sameInbound && slices.Equal(g.ports, o.ports) &&
+		slices.Equal(g.resolvers, o.resolvers) &&
+		slices.Equal(g.exactNames, o.exactNames) && slices.Equal(g.suffixNames, o.suffixNames)
 }
 
 // policyTable writes per-interface policies so the BPF program never sees a
@@ -66,7 +92,9 @@ func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers, i
 }
 
 // write installs p for ifindex. quarantine installs a drop-all policy instead
-// and ignores p. On error the previously live policy stays in force.
+// and ignores p. On error the previously live policy stays in force. A policy
+// equal to the live one is not rewritten: a new gen would orphan the ct
+// entries of open flows (after a restart, all of them).
 func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) error {
 	if quarantine {
 		p = types.Policy{}
@@ -99,16 +127,24 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	next := generation{
+		ports: slices.Clone(p.Ports), resolvers: resolvers, inbound: inbound,
+		exactNames: slices.Clone(p.Exact), suffixNames: slices.Clone(p.Suffix),
+		meta: buildMeta(p, quarantine, 0),
+	}
+	next.sortSets()
+	if cur, ok := t.live[ifindex]; ok && cur.samePolicy(next) {
+		return nil
+	}
 	t.lastGen++
-	next := generation{gen: t.lastGen, ports: slices.Clone(p.Ports), resolvers: resolvers}
-	for _, k := range inbound {
-		k.Gen = next.gen
-		next.inbound = append(next.inbound, k)
+	next.gen, next.meta.Gen = t.lastGen, t.lastGen
+	for i := range next.inbound {
+		next.inbound[i].Gen = next.gen
 	}
 	if err := t.writeGen(&next, p); err != nil {
 		return errors.Join(err, t.deleteGen(next))
 	}
-	meta := buildMeta(p, quarantine, next.gen)
+	meta := next.meta
 	if err := t.meta.Update(&ifindex, &meta, ebpf.UpdateAny); err != nil {
 		return errors.Join(fmt.Errorf("policy_meta: %w", err), t.deleteGen(next))
 	}
@@ -118,6 +154,24 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 		t.dropGen(ifindex, prev)
 	}
 	return nil
+}
+
+// restore adopts the state of maps written by a previous daemon.
+func (t *policyTable) restore(lastGen uint32, live map[uint32]generation) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastGen = max(t.lastGen, lastGen)
+	t.live = live
+}
+
+func (t *policyTable) liveIfindexes() map[uint32]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[uint32]bool{}
+	for ifindex := range t.live {
+		out[ifindex] = true
+	}
+	return out
 }
 
 // clear removes ifindex's policy: meta first, so the program passes before
@@ -228,6 +282,15 @@ func buildMeta(p types.Policy, quarantine bool, gen uint32) blockyBPFPolicyMetaT
 		meta.Observe = 1
 	}
 	return meta
+}
+
+func ruleName(v blockyBPFRuleValT) string {
+	n := min(int(v.Len), len(v.Name))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(v.Name[i])
+	}
+	return string(b)
 }
 
 func buildRuleVal(name string) blockyBPFRuleValT {

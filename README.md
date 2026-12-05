@@ -221,6 +221,16 @@ spoof any source address), so treat an exposed UDP port as a way out to
 whoever can send to it. At most 64 exposed ports (port ranges count each port)
 can be filtered this way; a container with more is quarantined.
 
+Stopping, restarting or crashing the daemon does not lift any policy: the
+programs, the policy maps and the connection-tracking map are pinned under
+`BLOCKY_BPF_PIN_DIR` and stay attached; flows are just not reported while it is
+down. On start blocky adopts them and detaches those whose container is gone;
+an unchanged policy is not rewritten, so open connections keep their verdicts
+(including tcp/443 flows a rewrite would cut).
+`blocky cleanup` (with the daemon stopped) removes everything. An upgrade that
+changes the maps' layout, or a new `BLOCKY_CT_MAP_SIZE`, starts with empty maps,
+so containers pass unfiltered until the first sync re-applies their policies.
+
 Blocky attaches from Docker events, so a container's first packets after
 `start` leave before the filter is in place. If the Docker event stream breaks
 (a Docker restart), blocky lists the running containers again on reconnect and
@@ -276,6 +286,7 @@ docker run --rm \
 ```
 blocky run        Start the daemon.
 blocky tap        Stream live flow events from a running daemon.
+blocky cleanup    Detach the BPF programs a stopped daemon left attached.
 blocky version    Print build information.
 ```
 
@@ -357,6 +368,7 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_DOCKER_HOST`             | `unix:///var/run/docker.sock` | Docker daemon endpoint.                      |
 | `BLOCKY_MAX_RULES_PER_CONTAINER` | `16`                          | Cap on rules per container.                  |
 | `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity (LRU)¹.     |
+| `BLOCKY_BPF_PIN_DIR`             | `/sys/fs/bpf/blocky`          | Pins that keep policies across restarts (bpffs); empty detaches on stop. |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
 | `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |

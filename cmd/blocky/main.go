@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"blocky/internal/bpf"
 	"blocky/internal/config"
 	"blocky/internal/daemon"
 	"blocky/internal/logging"
@@ -34,7 +35,7 @@ func newRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: false,
 	}
-	root.AddCommand(newRunCmd(), newTapCmd(), newVersionCmd())
+	root.AddCommand(newRunCmd(), newTapCmd(), newCleanupCmd(), newVersionCmd())
 	return root
 }
 
@@ -98,6 +99,23 @@ func newTapCmd() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", os.Getenv("BLOCKY_API_TOKEN"),
 		"API bearer token (defaults to $BLOCKY_API_TOKEN; else $BLOCKY_ADMIN_USERNAME/$BLOCKY_ADMIN_PASSWORD are used, so a daemon set up with BLOCKY_ADMIN_PASSWORD_HASH needs the token)")
 	return cmd
+}
+
+func newCleanupCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cleanup",
+		Short: "Detach the BPF programs a stopped daemon left attached",
+		Long: "A stopped daemon leaves its programs attached (pinned in $BLOCKY_BPF_PIN_DIR) so\n" +
+			"containers stay filtered until it starts again. cleanup removes the pins,\n" +
+			"which detaches them and lifts every policy. Run it with the daemon stopped.",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			return bpf.Cleanup(cfg.BPFPinDir)
+		},
+	}
 }
 
 func newVersionCmd() *cobra.Command {
