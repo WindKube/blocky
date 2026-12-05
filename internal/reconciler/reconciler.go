@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -44,9 +45,11 @@ type Reconciler struct {
 	paused  map[string]bool // containers blocky paused because it cannot filter them
 	// statePath persists paused across restarts; empty disables persistence.
 	statePath string
-	// resolvers are read once per container, so a compromised container
-	// cannot add a server by rewriting its resolv.conf later.
-	resolvers map[string][]string
+	// resolvers are read once per container ID and persisted, so a
+	// compromised container cannot add a server by rewriting its resolv.conf
+	// and waiting for a daemon or container restart.
+	resolvers     map[string][]string
+	readResolvers func(pid int) ([]netip.Addr, error)
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -60,19 +63,20 @@ type Reconciler struct {
 func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manager,
 	dnsCache *dnscache.Cache, store *configsrc.Store, labels *configsrc.DockerLabels) *Reconciler {
 	r := &Reconciler{
-		cfg:       cfg,
-		log:       log,
-		docker:    dc,
-		bpf:       bm,
-		dnsCache:  dnsCache,
-		store:     store,
-		labels:    labels,
-		changes:   store.Subscribe(),
-		running:   map[string]docker.Container{},
-		paused:    map[string]bool{},
-		resolvers: map[string][]string{},
-		byID:      map[string]*types.Container{},
-		byIfindex: map[int]string{},
+		cfg:           cfg,
+		log:           log,
+		docker:        dc,
+		bpf:           bm,
+		dnsCache:      dnsCache,
+		store:         store,
+		labels:        labels,
+		changes:       store.Subscribe(),
+		running:       map[string]docker.Container{},
+		paused:        map[string]bool{},
+		resolvers:     map[string][]string{},
+		readResolvers: netns.Resolvers,
+		byID:          map[string]*types.Container{},
+		byIfindex:     map[int]string{},
 	}
 	if cfg.DataDir != "" {
 		r.statePath = filepath.Join(cfg.DataDir, StateFile)
@@ -83,6 +87,9 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		for _, id := range st.Paused {
 			r.paused[id] = true
 		}
+		for id, rs := range st.Resolvers {
+			r.resolvers[id] = rs
+		}
 	}
 	return r
 }
@@ -91,7 +98,7 @@ func (r *Reconciler) saveState() {
 	if r.statePath == "" {
 		return
 	}
-	st := state{Paused: []string{}}
+	st := state{Paused: []string{}, Resolvers: r.resolvers}
 	for id := range r.paused {
 		st.Paused = append(st.Paused, id)
 	}
@@ -143,6 +150,16 @@ func (r *Reconciler) seed(ctx context.Context) error {
 			delete(r.paused, id)
 		}
 	}
+	// Forget resolvers of containers destroyed while blocky was down; a
+	// stopped container keeps its entry for when it starts again.
+	for id := range r.resolvers {
+		if _, ok := r.running[id]; ok {
+			continue
+		}
+		if _, err := r.docker.Inspect(ctx, id); docker.IsNotFound(err) {
+			delete(r.resolvers, id)
+		}
+	}
 	r.saveState()
 	r.labels.Set(containers)
 	r.reconcileAll(ctx)
@@ -188,8 +205,11 @@ func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 		r.reconcile(ctx, c)
 	case "die", "destroy":
 		delete(r.running, e.ID)
-		delete(r.resolvers, e.ID)
-		if r.paused[e.ID] {
+		_, known := r.resolvers[e.ID]
+		if e.Action == "destroy" {
+			delete(r.resolvers, e.ID)
+		}
+		if r.paused[e.ID] || (known && e.Action == "destroy") {
 			delete(r.paused, e.ID)
 			r.saveState()
 		}
@@ -305,7 +325,7 @@ func (r *Reconciler) containerResolvers(c docker.Container) []string {
 	if rs, ok := r.resolvers[c.ID]; ok {
 		return rs
 	}
-	addrs, err := netns.Resolvers(c.PID)
+	addrs, err := r.readResolvers(c.PID)
 	if err != nil {
 		r.log.Warn().Err(err).Str("container", c.ID).Msg("reading resolv.conf failed; DNS denied")
 		return nil
@@ -315,6 +335,7 @@ func (r *Reconciler) containerResolvers(c docker.Container) []string {
 		rs = append(rs, a.String())
 	}
 	r.resolvers[c.ID] = rs
+	r.saveState()
 	return rs
 }
 

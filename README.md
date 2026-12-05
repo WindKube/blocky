@@ -135,7 +135,8 @@ blocky is concerned.
 | set                     | set             | Port allow-list gates first. On tcp/443, SNI must also match. Other allowed ports pass without L7 inspection.                    |
 
 In legacy mode, port 53 is allowed only to the container's own DNS servers,
-read once from its `/etc/resolv.conf` when blocky first attaches (for Docker's
+read from its `/etc/resolv.conf` when blocky first sees it and remembered in
+`$BLOCKY_DATA_DIR` until the container is removed (for Docker's
 embedded DNS at `127.0.0.11`, the upstreams on its `# ExtServers:` line,
 written by Docker 25+). Port 53 to anything else is dropped with reason
 `dns-blocked`. With `allowed-ports`, listing 53 still allows it to any IP.
