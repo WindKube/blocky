@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,8 +39,11 @@ type Reconciler struct {
 	labels   *configsrc.DockerLabels
 	changes  <-chan struct{}
 
-	// running is only touched from the Run goroutine.
+	// running and paused are only touched from the Run goroutine.
 	running map[string]docker.Container
+	paused  map[string]bool // containers blocky paused because it cannot filter them
+	// statePath persists paused across restarts; empty disables persistence.
+	statePath string
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -51,7 +56,7 @@ type Reconciler struct {
 // sources.
 func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manager,
 	dnsCache *dnscache.Cache, store *configsrc.Store, labels *configsrc.DockerLabels) *Reconciler {
-	return &Reconciler{
+	r := &Reconciler{
 		cfg:       cfg,
 		log:       log,
 		docker:    dc,
@@ -61,8 +66,34 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		labels:    labels,
 		changes:   store.Subscribe(),
 		running:   map[string]docker.Container{},
+		paused:    map[string]bool{},
 		byID:      map[string]*types.Container{},
 		byIfindex: map[int]string{},
+	}
+	if cfg.DataDir != "" {
+		r.statePath = filepath.Join(cfg.DataDir, StateFile)
+		st, err := loadState(r.statePath)
+		if err != nil {
+			log.Error().Err(err).Str("path", r.statePath).Msg("reading reconciler state failed; starting empty")
+		}
+		for _, id := range st.Paused {
+			r.paused[id] = true
+		}
+	}
+	return r
+}
+
+func (r *Reconciler) saveState() {
+	if r.statePath == "" {
+		return
+	}
+	st := state{Paused: []string{}}
+	for id := range r.paused {
+		st.Paused = append(st.Paused, id)
+	}
+	slices.Sort(st.Paused)
+	if err := saveState(r.statePath, st); err != nil {
+		r.log.Error().Err(err).Str("path", r.statePath).Msg("writing reconciler state failed")
 	}
 }
 
@@ -102,8 +133,15 @@ func (r *Reconciler) seed(ctx context.Context) error {
 	for _, c := range containers {
 		r.running[c.ID] = c
 	}
+	// A container blocky paused that is gone or stopped is not paused any more.
+	for id := range r.paused {
+		if c, ok := r.running[id]; !ok || c.Status != "paused" {
+			delete(r.paused, id)
+		}
+	}
+	r.saveState()
 	r.labels.Set(containers)
-	r.reconcileAll()
+	r.reconcileAll(ctx)
 	return nil
 }
 
@@ -114,7 +152,7 @@ func (r *Reconciler) consumeEvents(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-r.changes:
-			r.reconcileAll()
+			r.reconcileAll(ctx)
 		case e, ok := <-events:
 			if !ok {
 				return errors.New("docker events channel closed")
@@ -131,7 +169,11 @@ func (r *Reconciler) consumeEvents(ctx context.Context) error {
 
 func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 	switch e.Action {
-	case "start", "update":
+	case "start", "unpause", "update":
+		if e.Action == "unpause" && r.paused[e.ID] {
+			delete(r.paused, e.ID)
+			r.saveState()
+		}
 		c, err := r.docker.Inspect(ctx, e.ID)
 		if err != nil {
 			r.log.Warn().Err(err).Str("id", e.ID).Str("action", e.Action).Msg("inspect failed")
@@ -139,28 +181,34 @@ func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 		}
 		r.running[c.ID] = c
 		r.labels.Upsert(c)
-		r.reconcile(c)
+		r.reconcile(ctx, c)
 	case "die", "destroy":
 		delete(r.running, e.ID)
+		if r.paused[e.ID] {
+			delete(r.paused, e.ID)
+			r.saveState()
+		}
 		r.labels.Remove(e.ID)
 		r.applyDetach(e.ID)
 	}
 }
 
-func (r *Reconciler) reconcileAll() {
+func (r *Reconciler) reconcileAll(ctx context.Context) {
 	for _, c := range r.running {
-		r.reconcile(c)
+		r.reconcile(ctx, c)
 	}
 }
 
 // reconcile applies the effective policy for one running container. A
 // container no source defines is not managed at all (no record, no BPF). A
 // policy that cannot be applied quarantines the container instead of leaving
-// it unfiltered.
-func (r *Reconciler) reconcile(c docker.Container) {
+// it unfiltered, and a container the BPF program cannot be attached to is
+// paused.
+func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	obj, ok := r.store.Resolve(c.Name)
 	if !ok {
 		r.applyDetach(c.ID)
+		r.resume(ctx, c)
 		return
 	}
 	origin := string(obj.Origin)
@@ -188,10 +236,15 @@ func (r *Reconciler) reconcile(c docker.Container) {
 		return
 	}
 
+	if c.NetworkMode == "none" {
+		r.record(c, origin, true, pol, "skipped:no-network")
+		r.resume(ctx, c)
+		return
+	}
 	ifindex, err := netns.FindHostVethIfindex(c.PID)
 	if err != nil {
-		r.log.Warn().Err(err).Str("container", c.ID).Msg("veth lookup failed; skipping")
-		r.record(c, origin, true, pol, "failed:veth-not-found")
+		r.log.Warn().Err(err).Str("container", c.ID).Msg("veth lookup failed; pausing")
+		r.failClosed(ctx, c, origin, pol, "veth-not-found")
 		return
 	}
 	if status == "active" {
@@ -205,11 +258,12 @@ func (r *Reconciler) reconcile(c docker.Container) {
 	if status != "active" {
 		if err := r.bpf.Quarantine(ifindex); err != nil {
 			r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
-				Msg("bpf quarantine failed")
-			r.record(c, origin, true, pol, "failed:bpf-attach-failed")
+				Msg("bpf quarantine failed; pausing")
+			r.failClosed(ctx, c, origin, pol, "bpf-attach-failed")
 			return
 		}
 	}
+	r.resume(ctx, c)
 
 	r.mu.Lock()
 	rec := &types.Container{
@@ -235,6 +289,51 @@ func (r *Reconciler) reconcile(c docker.Container) {
 	r.log.Info().Str("container", c.ID).Str("name", c.Name).Int("ifindex", ifindex).
 		Str("origin", origin).Str("status", status).Strs("exact", pol.Exact).
 		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Msg("attached")
+}
+
+// failClosed pauses a container that has a policy but cannot be filtered
+// (e.g. host networking), so it never runs unfiltered. Only if the pause
+// itself fails is the container left running, with a failed:* status. A
+// container someone else paused stays paused but is not adopted, so blocky
+// never unpauses it.
+func (r *Reconciler) failClosed(ctx context.Context, c docker.Container, origin string, pol types.Policy, reason string) {
+	if c.Status != "paused" {
+		if err := r.docker.Pause(ctx, c.ID); err != nil {
+			r.log.Error().Err(err).Str("container", c.ID).Msg("pause failed; container runs UNFILTERED")
+			r.record(c, origin, true, pol, "failed:"+reason)
+			return
+		}
+		r.setStatus(c.ID, "paused")
+		r.paused[c.ID] = true
+		r.saveState()
+	}
+	r.record(c, origin, true, pol, "paused:"+reason)
+}
+
+// resume unpauses a container blocky paused once it no longer has to.
+func (r *Reconciler) resume(ctx context.Context, c docker.Container) {
+	if !r.paused[c.ID] {
+		return
+	}
+	if c.Status == "paused" {
+		if err := r.docker.Unpause(ctx, c.ID); err != nil {
+			r.log.Error().Err(err).Str("container", c.ID).Msg("unpause failed")
+			return
+		}
+		r.setStatus(c.ID, "running")
+		r.log.Info().Str("container", c.ID).Msg("unpaused")
+	}
+	delete(r.paused, c.ID)
+	r.saveState()
+}
+
+// setStatus keeps the cached container state in step with what blocky did,
+// so the next reconcile does not pause or unpause twice.
+func (r *Reconciler) setStatus(id, status string) {
+	if c, ok := r.running[id]; ok {
+		c.Status = status
+		r.running[id] = c
+	}
 }
 
 func (r *Reconciler) applyDetach(id string) {

@@ -186,7 +186,12 @@ connections can't be re-checked mid-stream (no ClientHello) and are cut, and
 clients reconnect under the new policy. A container whose policy can't be
 applied (an invalid label with no valid policy from another source, or a
 failed BPF map write) is **quarantined**: all its IPv4 traffic is dropped with
-reason `quarantined` until the policy is fixed.
+reason `quarantined` until the policy is fixed. A container with a policy that
+blocky can't attach to at all (no host-side veth, e.g. `--network host`) is
+**paused** (`docker pause`, status `paused:*`) instead of running unfiltered;
+blocky unpauses it once the policy is removed, also across daemon restarts
+(it remembers which containers it paused in `$BLOCKY_DATA_DIR`). `--network none` containers are
+left alone (`skipped:no-network`).
 
 ## Examples
 

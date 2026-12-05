@@ -405,7 +405,7 @@ func (h *Handler) filteredContainers(filter string) []components.ContainerRow {
 				out = append(out, r)
 			}
 		case "failed":
-			if strings.HasPrefix(r.Container.Status, "failed") || strings.HasPrefix(r.Container.Status, "quarantined") {
+			if st := r.Container.Status; strings.HasPrefix(st, "failed") || strings.HasPrefix(st, "quarantined") || strings.HasPrefix(st, "paused") {
 				out = append(out, r)
 			}
 		case "skipped":

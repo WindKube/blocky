@@ -22,7 +22,8 @@
 #                         explicit cap_add list below.
 #
 # Mounts:
-#   docker.sock           Docker events + container inspect (labels, PID).
+#   docker.sock           Docker events + container inspect (labels, PID), and
+#                         pausing containers blocky cannot filter.
 #   /sys/kernel/btf       CO-RE BTF for the running kernel.
 #   /sys/fs/bpf           BPFFS — currently unused (we don't pin maps), but
 #                         mounted so future pin support works without a
