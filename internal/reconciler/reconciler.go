@@ -321,6 +321,11 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	}
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
+	}
+	// Observed containers get their exposed ports too, so replies to inbound
+	// connections pass via ct instead of each emitting a flow; past the cap
+	// they go without rather than becoming unobservable.
+	if status == "active" || (status == "observed" && len(c.ExposedPorts) <= bpf.MaxInbound) {
 		pol.Inbound = c.ExposedPorts
 	}
 

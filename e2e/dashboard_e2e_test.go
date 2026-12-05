@@ -87,7 +87,7 @@ func watch(page pw.Page, origin string) *pageProblems {
 }
 
 type mapGraph struct {
-	Nodes []struct{ ID, Kind, Label string }
+	Nodes []struct{ ID, Kind, Label, Mode, Status string }
 	Edges []struct{ Source, Target, Verdict string }
 }
 

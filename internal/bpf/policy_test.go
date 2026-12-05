@@ -347,7 +347,7 @@ func TestParseInbound(t *testing.T) {
 			t.Errorf("%q: want error", bad)
 		}
 	}
-	many := make([]string, maxInbound+1)
+	many := make([]string, MaxInbound+1)
 	for i := range many {
 		many[i] = fmt.Sprintf("%d/tcp", 1000+i)
 	}

@@ -24,8 +24,8 @@ const (
 	modeDeny       uint8 = 1
 	modeQuarantine uint8 = 2
 
-	// maxInbound mirrors MAX_INBOUND in blocky.c.
-	maxInbound = 64
+	// MaxInbound mirrors MAX_INBOUND in blocky.c.
+	MaxInbound = 64
 )
 
 // policyMap is the subset of *ebpf.Map the policy writer uses.
@@ -372,8 +372,8 @@ func parseInbound(specs []string) ([]blockyBPFInboundKeyT, error) {
 			out = append(out, k)
 		}
 	}
-	if len(out) > maxInbound {
-		return nil, fmt.Errorf("too many exposed ports: %d (max %d)", len(out), maxInbound)
+	if len(out) > MaxInbound {
+		return nil, fmt.Errorf("too many exposed ports: %d (max %d)", len(out), MaxInbound)
 	}
 	return out, nil
 }
