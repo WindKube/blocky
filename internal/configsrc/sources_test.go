@@ -70,8 +70,8 @@ func TestFileLoad(t *testing.T) {
 	}
 	for _, empty := range []string{"", "\n  \n", "# no policies yet\n", "---\n# comment\n"} {
 		write(empty)
-		if objs, err := f.Load(ctx); err != nil || len(objs) != 0 {
-			t.Errorf("empty file %q: %v, %v", empty, objs, err)
+		if objs, err := NewFile(path, time.Hour).Load(ctx); err != nil || len(objs) != 0 {
+			t.Errorf("empty file at startup %q: %v, %v", empty, objs, err)
 		}
 	}
 	write(`containers:
@@ -190,5 +190,32 @@ func TestStoreStartsWithCommentOnlyFile(t *testing.T) {
 	s := newTestStore(t, NewFile(path, time.Hour))
 	if len(s.Entries()) != 0 {
 		t.Errorf("entries = %+v, want none", s.Entries())
+	}
+}
+
+// Once a file was loaded, a document without a containers list (what a
+// reader sees mid-write) is rejected so the previous policies stay.
+func TestFileRejectsMissingContainersAfterLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	f := NewFile(path, time.Hour)
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("# no policies yet\n")
+	if objs, err := f.Load(t.Context()); err != nil || len(objs) != 0 {
+		t.Fatalf("startup comment-only file: %v, %v", objs, err)
+	}
+	for _, doc := range []string{"", "containers:\n", "settings:\n  lock-api-objects: true\n"} {
+		write(doc)
+		if _, err := f.Load(t.Context()); err == nil {
+			t.Errorf("%q accepted after a load", doc)
+		}
+	}
+	write("containers: []\n")
+	if objs, err := f.Load(t.Context()); err != nil || len(objs) != 0 {
+		t.Errorf("explicit empty list: %v, %v", objs, err)
 	}
 }
