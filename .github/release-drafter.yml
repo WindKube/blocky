@@ -1,0 +1,77 @@
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+
+categories:
+  - title: "🚨 Breaking changes"
+    labels: ["breaking"]
+  - title: "✨ Features"
+    labels: ["feature", "enhancement"]
+  - title: "🐛 Fixes"
+    labels: ["fix", "bug"]
+  - title: "🔒 Security"
+    labels: ["security"]
+  - title: "⬆️ Dependencies"
+    labels: ["dependencies"]
+    collapse-after: 5
+  - title: "🧹 Maintenance"
+    labels: ["chore", "refactor", "ci", "test", "documentation"]
+
+exclude-labels:
+  - "skip-changelog"
+
+change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+change-title-escapes: '\<*_&`#@'
+
+no-changes-template: "- No changes"
+
+version-resolver:
+  major:
+    labels: ["major", "breaking"]
+  minor:
+    labels: ["minor", "feature", "enhancement"]
+  patch:
+    labels: ["patch", "fix", "bug", "security", "dependencies", "chore", "refactor", "ci", "test", "documentation"]
+  default: patch
+
+# Labels from conventional-commit PR titles. Dependency bumps stop early so they
+# land only under Dependencies, not also under Maintenance.
+autolabeler:
+  - labels: ["breaking"]
+    title:
+      - '/^[a-z]+(\([^)]*\))?!:/'
+  - labels: ["dependencies"]
+    stop-on-match: true
+    title:
+      - '/^(chore|build|fix)\(deps(-dev)?\)/'
+  - labels: ["security"]
+    title:
+      - '/^[a-z]+\(security\)!?:/'
+  - labels: ["feature"]
+    title:
+      - '/^feat(\([^)]*\))?!?:/'
+  - labels: ["fix"]
+    title:
+      - '/^fix(\([^)]*\))?!?:/'
+  - labels: ["documentation"]
+    title:
+      - '/^docs(\([^)]*\))?!?:/'
+  - labels: ["chore"]
+    title:
+      - '/^(chore|ci|build|refactor|test|perf|style)(\([^)]*\))?!?:/'
+
+template: |
+  ## What's changed
+
+  $CHANGES
+
+  ## Container image
+
+  ```
+  docker pull ghcr.io/windkube/blocky:$RESOLVED_VERSION
+  ```
+
+  Multi-arch (`linux/amd64`, `linux/arm64`), built by
+  [`release.yml`](https://github.com/$OWNER/$REPOSITORY/blob/main/.github/workflows/release.yml)
+  when this draft is published.
+
+  **Full changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION

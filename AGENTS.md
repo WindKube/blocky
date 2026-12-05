@@ -17,3 +17,7 @@
 
 - Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
+
+## Releases
+
+- Release Drafter keeps a draft `vX.Y.Z` release up to date from merged PRs; publishing it triggers `release.yml` (GHCR image). Version bump and category come from PR labels, which the autolabeler sets from conventional PR titles (not on fork PRs: label those by hand).
