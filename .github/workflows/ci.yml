@@ -113,6 +113,40 @@ jobs:
       - name: Unit tests
         run: go test -race -shuffle=on -count=1 ./cmd/... ./internal/...
 
+  bpf:
+    name: bpf load and policy swap
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install BPF toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+
+      - name: Compile the eBPF program
+        run: go generate ./...
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o bpf.test ./internal/bpf
+
+      - name: Load, attach to a veth and swap policies (root)
+        run: |
+          uname -r
+          sudo ./bpf.test -test.v -test.count=1
+
   container:
     name: container build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
