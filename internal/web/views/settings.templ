@@ -38,8 +38,15 @@ templ Settings(d SettingsData) {
 				@kv("BLOCKY_FLOW_CACHE_SIZE", fmt.Sprintf("%d", d.Cfg.FlowCacheSize))
 				@kv("BLOCKY_CONFIG_FILE", d.Cfg.ConfigFile)
 				@kv("BLOCKY_DATA_DIR", d.Cfg.DataDir)
+				@kv("BLOCKY_LOCK_API_OBJECTS", fmt.Sprintf("%t", d.Cfg.LockAPIObjects))
+				@kv("BLOCKY_ADMIN_USERNAME", d.Cfg.AdminUsername)
 			</dl>
 		</div>
+		if d.Cfg.AuthEnabled() {
+			<form method="post" action="/logout" style="margin-top:12px;">
+				<button type="submit" class="btn">Sign out { d.Cfg.AdminUsername }</button>
+			</form>
+		}
 	}
 }
 

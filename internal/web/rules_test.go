@@ -79,3 +79,19 @@ func TestRuleRoutesEnforceOwnership(t *testing.T) {
 		t.Errorf("delete db: %v", q)
 	}
 }
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{
+		"/rules?x=1":           "/rules?x=1",
+		"":                     "/",
+		"//evil.example":       "/",
+		"/\\evil.example":      "/",
+		"/\t/evil.example":     "/",
+		"https://evil.example": "/",
+		"rules":                "/",
+	} {
+		if got := safeNext(in); got != want {
+			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

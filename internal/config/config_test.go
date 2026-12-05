@@ -1,0 +1,70 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadSettingsFromFileAndEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	doc := "settings:\n  lock-api-objects: true\n  admin:\n    username: admin\n    password: from-file\ncontainers:\n  - container: web\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.LockAPIObjects || cfg.AdminUsername != "admin" || cfg.AdminPassword != "from-file" || cfg.ConfigFile != path {
+		t.Errorf("file settings = %+v", cfg)
+	}
+
+	t.Setenv("BLOCKY_LOCK_API_OBJECTS", "false")
+	t.Setenv("BLOCKY_ADMIN_PASSWORD", "from-env")
+	if cfg, err = Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LockAPIObjects || cfg.AdminPassword != "from-env" {
+		t.Errorf("env must win over the file: %+v", cfg)
+	}
+}
+
+func TestEnvAdminSecretReplacesFileSecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	doc := "settings:\n  admin:\n    username: admin\n    password-hash: \"$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLOCKY_ADMIN_PASSWORD", "from-env")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AdminPassword != "from-env" || cfg.AdminPasswordHash != "" {
+		t.Errorf("env password over file hash: password=%q hash=%q", cfg.AdminPassword, cfg.AdminPasswordHash)
+	}
+}
+
+func TestLoadRejectsBadAdminSettings(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"password without user": {"BLOCKY_ADMIN_PASSWORD": "x"},
+		"user without password": {"BLOCKY_ADMIN_USERNAME": "admin"},
+		"both secrets":          {"BLOCKY_ADMIN_USERNAME": "admin", "BLOCKY_ADMIN_PASSWORD": "x", "BLOCKY_ADMIN_PASSWORD_HASH": "$2a$10$abc"},
+		"hash not bcrypt":       {"BLOCKY_ADMIN_USERNAME": "admin", "BLOCKY_ADMIN_PASSWORD_HASH": "plaintext"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			_, err := Load("")
+			if err == nil {
+				t.Fatal("Load succeeded")
+			}
+			if strings.Contains(err.Error(), "plaintext") {
+				t.Errorf("error leaks the secret: %v", err)
+			}
+		})
+	}
+}

@@ -1,14 +1,16 @@
 // Package tapclient implements the client side of `blocky tap`.
 //
-// It dials the daemon's /v1/tap WebSocket, applies filter query parameters, and
+// It dials the daemon's /api/v1/tap WebSocket, applies filter query parameters, and
 // renders each received FlowEvent to stdout in either pretty (tabular) or JSON form.
 package tapclient
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -24,6 +26,9 @@ type Options struct {
 	Verdict   string    // "allow"|"drop"|"" (no filter)
 	Format    string    // "pretty"|"json"
 	Stdout    io.Writer // where to render
+	// Token, or else Username and Password, authenticate to a daemon with
+	// an admin user.
+	Token, Username, Password string
 }
 
 // Run dials the daemon and prints events until ctx is canceled or the connection drops.
@@ -31,7 +36,7 @@ func Run(ctx context.Context, opts Options) error {
 	u := url.URL{
 		Scheme: "ws",
 		Host:   opts.Addr,
-		Path:   "/v1/tap",
+		Path:   "/api/v1/tap",
 	}
 	q := u.Query()
 	if opts.Container != "" {
@@ -45,7 +50,14 @@ func Run(ctx context.Context, opts Options) error {
 	dialer := websocket.DefaultDialer
 	dialer.HandshakeTimeout = 5 * time.Second
 
-	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
+	h := http.Header{}
+	switch {
+	case opts.Token != "":
+		h.Set("Authorization", "Bearer "+opts.Token)
+	case opts.Username != "":
+		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(opts.Username+":"+opts.Password)))
+	}
+	conn, _, err := dialer.DialContext(ctx, u.String(), h)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", u.String(), err)
 	}

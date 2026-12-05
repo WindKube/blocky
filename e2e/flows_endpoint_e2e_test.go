@@ -11,7 +11,7 @@ import (
 	"blocky/internal/types"
 )
 
-// TestFlowsEndpointReturnsCachedEvents exercises the new /v1/flows JSON endpoint
+// TestFlowsEndpointReturnsCachedEvents exercises the new /api/v1/flows JSON endpoint
 // backed by the in-memory flow cache. It generates traffic, then asserts the
 // cache snapshot contains the events with DNS enrichment intact and that Seq
 // is monotonically assigned. This is the no-browser-required complement to the
@@ -56,7 +56,7 @@ func TestFlowsEndpointReturnsCachedEvents(t *testing.T) {
 	}
 
 	if !sawEnriched {
-		t.Fatalf("/v1/flows never returned an enriched TCP/443 event for www.google.com (got %d flows, max Seq=%d)",
+		t.Fatalf("/api/v1/flows never returned an enriched TCP/443 event for www.google.com (got %d flows, max Seq=%d)",
 			len(lastFlows), maxSeen)
 	}
 
@@ -76,19 +76,19 @@ func TestFlowsEndpointReturnsCachedEvents(t *testing.T) {
 
 func fetchFlows(t *testing.T) []types.FlowEvent {
 	t.Helper()
-	resp, err := http.Get("http://" + apiAddr + "/v1/flows")
+	resp, err := http.Get("http://" + apiAddr + "/api/v1/flows")
 	if err != nil {
-		t.Fatalf("GET /v1/flows: %v", err)
+		t.Fatalf("GET /api/v1/flows: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /v1/flows: status %d", resp.StatusCode)
+		t.Fatalf("GET /api/v1/flows: status %d", resp.StatusCode)
 	}
 	var body struct {
 		Flows []types.FlowEvent `json:"flows"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		t.Fatalf("decode /v1/flows: %v", err)
+		t.Fatalf("decode /api/v1/flows: %v", err)
 	}
 	return body.Flows
 }

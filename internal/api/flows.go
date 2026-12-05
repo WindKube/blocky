@@ -19,7 +19,7 @@ func registerFlows(api huma.API, cache *tap.FlowCache) {
 	huma.Register(api, huma.Operation{
 		OperationID: "flows",
 		Method:      http.MethodGet,
-		Path:        "/v1/flows",
+		Path:        "/flows",
 		Summary:     "Recent flow events from the in-memory ring buffer",
 	}, func(_ context.Context, _ *struct{}) (*flowsOutput, error) {
 		var out flowsOutput

@@ -32,6 +32,8 @@ type File struct {
 
 type fileDoc struct {
 	Containers []Object `yaml:"containers"`
+	// Settings are daemon settings, read once at startup by package config.
+	Settings yaml.Node `yaml:"settings"`
 }
 
 // NewFile returns a YAML file source polled every interval.

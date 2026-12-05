@@ -290,3 +290,92 @@ func TestStoreInvalidLabelFallsBackToValidLowerSource(t *testing.T) {
 		t.Errorf("Resolve(lonely) = %+v, %v; want the invalid label when nothing else exists", o, ok)
 	}
 }
+
+func TestStoreAPIAndDashboardShareObjects(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	file := &staticSource{origin: OriginFile, objs: []Object{{Name: "db", Ports: []int{5432}}}}
+	api := NewLocal(OriginAPI, filepath.Join(dir, "api.json"))
+	ui := NewLocal(OriginUI, filepath.Join(dir, "ui.json"))
+	s := newTestStore(t, file, api, ui)
+
+	if created, err := s.Upsert(ctx, OriginAPI, Object{Name: "web", Ports: []int{443}}); err != nil || !created {
+		t.Fatalf("api upsert web = %v, %v; want created", created, err)
+	}
+	if created, err := s.Upsert(ctx, OriginAPI, Object{Name: "web", Ports: []int{443}}); err != nil || created {
+		t.Fatalf("repeated api upsert web = %v, %v; want updated", created, err)
+	}
+	if err := s.Update(ctx, OriginUI, Object{Name: "web", Ports: []int{80}}); err != nil {
+		t.Fatalf("dashboard edit of api object: %v", err)
+	}
+	if o, _ := s.Resolve("web"); o.Origin != OriginAPI || o.Ports[0] != 80 {
+		t.Errorf("after dashboard edit web = %+v, want api object with port 80", o)
+	}
+
+	if err := s.Create(ctx, OriginUI, Object{Name: "cache"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, OriginAPI, Object{Name: "cache", Ports: []int{6379}}); err != nil {
+		t.Fatalf("api adopting dashboard object: %v", err)
+	}
+	if o, _ := s.Resolve("cache"); o.Origin != OriginAPI {
+		t.Errorf("adopted cache origin = %s, want api", o.Origin)
+	}
+	if n := len(s.Entries()); n != 3 {
+		t.Errorf("Entries() = %d, want 3 (adopted object must leave the dashboard source)", n)
+	}
+	if err := s.Create(ctx, OriginAPI, Object{Name: "cache"}); !errors.Is(err, ErrExists) {
+		t.Errorf("api create of existing name: err = %v, want ErrExists", err)
+	}
+
+	var ro *ReadOnlyError
+	if _, err := s.Upsert(ctx, OriginAPI, Object{Name: "db"}); !errors.As(err, &ro) || ro.Owner != OriginFile {
+		t.Errorf("api upsert of file object: err = %v, want ReadOnlyError owned by file", err)
+	}
+	if err := s.Delete(ctx, OriginAPI, "db"); !errors.As(err, &ro) {
+		t.Errorf("api delete of file object: err = %v, want ReadOnlyError", err)
+	}
+	if err := s.Delete(ctx, OriginAPI, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("api delete of missing object: err = %v, want ErrNotFound", err)
+	}
+	if err := s.Delete(ctx, OriginUI, "web"); err != nil {
+		t.Errorf("dashboard delete of api object: %v", err)
+	}
+}
+
+func TestStoreLockAPI(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	api := NewLocal(OriginAPI, filepath.Join(dir, "api.json"))
+	ui := NewLocal(OriginUI, filepath.Join(dir, "ui.json"))
+	s, err := NewStore(zerolog.Nop(), 16, api, ui)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LockAPI(true)
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(ctx, OriginAPI, Object{Name: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.CanEdit(OriginUI, OriginAPI) {
+		t.Error("CanEdit(ui, api) with lock on")
+	}
+	var ro *ReadOnlyError
+	if err := s.Update(ctx, OriginUI, Object{Name: "web", Ports: []int{80}}); !errors.As(err, &ro) || !ro.Locked {
+		t.Errorf("dashboard edit of locked object: err = %v, want locked ReadOnlyError", err)
+	}
+	if err := s.Delete(ctx, OriginUI, "web"); !errors.As(err, &ro) {
+		t.Errorf("dashboard delete of locked object: err = %v, want ReadOnlyError", err)
+	}
+	if err := s.Create(ctx, OriginUI, Object{Name: "web"}); !errors.As(err, &ro) {
+		t.Errorf("dashboard create over locked object: err = %v, want ReadOnlyError", err)
+	}
+	if e := s.Entries(); len(e) != 1 || !e[0].Locked {
+		t.Errorf("Entries() = %+v, want one locked entry", e)
+	}
+	if err := s.Update(ctx, OriginAPI, Object{Name: "web", Ports: []int{443}}); err != nil {
+		t.Errorf("api update of its own locked object: %v", err)
+	}
+}

@@ -1,0 +1,34 @@
+package views
+
+// Login is the admin sign-in form, shown when an admin user is configured.
+templ Login(next string, failed bool) {
+	<!doctype html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width,initial-scale=1"/>
+			<title>blocky · Sign in</title>
+			<link rel="stylesheet" href="/static/tailwind.css"/>
+		</head>
+		<body>
+			<main style="max-width:360px; margin:15vh auto; padding:0 16px;">
+				<div class="card">
+					<div class="card__head">
+						<div class="card__title"><span>blocky · sign in</span></div>
+					</div>
+					<div class="card__body">
+						if failed {
+							<p style="margin-bottom:8px;"><span class="badge is-block">wrong username or password</span></p>
+						}
+						<form method="post" action="/login" style="display:flex; flex-direction:column; gap:8px;">
+							<input type="hidden" name="next" value={ next }/>
+							<input name="username" autocomplete="username" required placeholder="username" style={ inputStyle }/>
+							<input name="password" type="password" autocomplete="current-password" required placeholder="password" style={ inputStyle }/>
+							<button type="submit" class="btn is-primary">Sign in</button>
+						</form>
+					</div>
+				</div>
+			</main>
+		</body>
+	</html>
+}

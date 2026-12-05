@@ -1,0 +1,313 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"blocky/internal/config"
+	"blocky/internal/configsrc"
+	dnscache "blocky/internal/dns"
+	"blocky/internal/reconciler"
+	"blocky/internal/tap"
+	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var update = flag.Bool("update", false, "rewrite docs/openapi.yaml")
+
+type testServer struct {
+	t     *testing.T
+	h     http.Handler
+	store *configsrc.Store
+}
+
+func newTestServer(t *testing.T, cfg config.Config) *testServer {
+	t.Helper()
+	dir := t.TempDir()
+	labels := configsrc.NewDockerLabels()
+	file := filepath.Join(dir, "blocky.yaml")
+	if err := os.WriteFile(file, []byte("containers:\n  - container: db\n    allowed-ports: [5432]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := configsrc.NewStore(zerolog.Nop(), 16, labels,
+		configsrc.NewFile(file, time.Hour),
+		configsrc.NewLocal(configsrc.OriginAPI, filepath.Join(dir, "api.json")),
+		configsrc.NewLocal(configsrc.OriginUI, filepath.Join(dir, "ui.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.LockAPI(cfg.LockAPIObjects)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := store.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cache := dnscache.New(16)
+	flows := tap.NewFlowCache(16)
+	cfg.MaxRulesPerContainer = 16
+	rec := reconciler.New(cfg, zerolog.Nop(), nil, nil, cache, store, labels)
+	hub := tap.New(nil, nil, cache, flows, rec, zerolog.Nop())
+	gin.SetMode(gin.TestMode)
+	if cfg.DataDir == "" {
+		cfg.DataDir = dir
+	}
+	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testServer{t: t, h: s.engine, store: store}
+}
+
+func (s *testServer) do(method, path, body string, hdr ...string) *httptest.ResponseRecorder {
+	s.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, req)
+	return w
+}
+
+func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
+	return v
+}
+
+func TestPolicyCRUD(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+
+	cases := []struct {
+		method, path, body string
+		want               int
+	}{
+		{"GET", "/api/v1/policies/web", "", 404},
+		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[443],"allowed_https_domains":["www.google.com"]}`, 201},
+		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[443],"allowed_https_domains":["www.google.com"]}`, 200},
+		{"POST", "/api/v1/policies", `{"name":"web"}`, 409},
+		{"POST", "/api/v1/policies", `{"name":"cache","allowed_ports":[6379]}`, 201},
+		{"PUT", "/api/v1/policies/db", `{"allowed_ports":[1]}`, 409},
+		{"DELETE", "/api/v1/policies/db", "", 409},
+		{"PUT", "/api/v1/policies/web", `{"allowed_https_domains":["*.google.com"]}`, 422},
+		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[70000]}`, 422},
+		{"PUT", "/api/v1/policies/web", `{"unknown":1}`, 422},
+		{"PUT", "/api/v1/policies/bad%20name", `{}`, 422},
+		{"PUT", "/api/v1/policies/web%20", `{}`, 422},
+		{"GET", "/api/v1/policies/web%20", "", 422},
+		{"DELETE", "/api/v1/policies/web%20", "", 422},
+		{"DELETE", "/api/v1/policies/cache", "", 204},
+		{"DELETE", "/api/v1/policies/cache", "", 404},
+	}
+	for _, c := range cases {
+		if w := s.do(c.method, c.path, c.body); w.Code != c.want {
+			t.Errorf("%s %s %s: status %d, want %d: %s", c.method, c.path, c.body, w.Code, c.want, w.Body)
+		}
+	}
+
+	p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", ""))
+	if p.Origin != "api" || !p.Active || p.ReadOnly || p.Locked || len(p.AllowedPorts) != 1 {
+		t.Errorf("GET web = %+v", p)
+	}
+	p = decode[PolicyObject](t, s.do("GET", "/api/v1/policies/db", ""))
+	if p.Origin != "file" || !p.ReadOnly || p.AllowedHTTPSDomains == nil {
+		t.Errorf("GET db = %+v, want read-only file policy with non-null lists", p)
+	}
+	list := decode[struct{ Policies []PolicyObject }](t, s.do("GET", "/api/v1/policies?origin=api", ""))
+	if len(list.Policies) != 1 || list.Policies[0].Name != "web" {
+		t.Errorf("list origin=api = %+v", list.Policies)
+	}
+
+	if err := s.store.Create(context.Background(), configsrc.OriginUI, configsrc.Object{Name: "ui-made"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.do("PUT", "/api/v1/policies/ui-made", `{"allowed_ports":[53]}`); w.Code != 200 {
+		t.Errorf("adopting a dashboard policy: status %d: %s", w.Code, w.Body)
+	}
+	if o, _ := s.store.Resolve("ui-made"); o.Origin != configsrc.OriginAPI {
+		t.Errorf("adopted policy origin = %s, want api", o.Origin)
+	}
+}
+
+func TestStatusEndpoints(t *testing.T) {
+	s := newTestServer(t, config.Config{LockAPIObjects: true})
+	for _, p := range []string{"/api/v1/health", "/api/v1/containers", "/api/v1/flows", "/api/v1/stats?window=5m",
+		"/api/v1/dns/cache", "/api/v1/settings", "/api/v1/openapi.json", "/v1/health", "/v1/containers"} {
+		if w := s.do("GET", p, ""); w.Code != 200 {
+			t.Errorf("GET %s: status %d: %s", p, w.Code, w.Body)
+		}
+	}
+	if w := s.do("GET", "/api/v1/stats?window=2d", ""); w.Code != 422 {
+		t.Errorf("bad window: status %d", w.Code)
+	}
+	st := decode[struct {
+		LockAPIObjects bool `json:"lock_api_objects"`
+		AuthEnabled    bool `json:"auth_enabled"`
+	}](t, s.do("GET", "/api/v1/settings", ""))
+	if !st.LockAPIObjects || st.AuthEnabled {
+		t.Errorf("settings = %+v", st)
+	}
+	if w := s.do("POST", "/api/v1/auth/token", ""); w.Code != 404 {
+		t.Errorf("token without admin user: status %d, want 404", w.Code)
+	}
+}
+
+func TestLockAPIObjects(t *testing.T) {
+	for _, lock := range []bool{false, true} {
+		s := newTestServer(t, config.Config{LockAPIObjects: lock})
+		if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_ports":[443]}`); w.Code != 201 {
+			t.Fatalf("lock=%v: PUT: %d %s", lock, w.Code, w.Body)
+		}
+		if p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", "")); p.Locked != lock {
+			t.Errorf("lock=%v: policy locked = %v", lock, p.Locked)
+		}
+
+		page := s.do("GET", "/rules", "").Body.String()
+		if got := strings.Contains(page, "managed by infrastructure as code"); got != lock {
+			t.Errorf("lock=%v: rules page shows IaC badge = %v", lock, got)
+		}
+		if got := strings.Contains(page, `action="/rules/web/delete"`); got == lock {
+			t.Errorf("lock=%v: rules page offers delete = %v", lock, got)
+		}
+
+		req := httptest.NewRequest("POST", "/rules/web", strings.NewReader("ports=80"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, req)
+		loc, _ := url.Parse(w.Header().Get("Location"))
+		if failed := loc.Query().Get("error") != ""; failed != lock {
+			t.Errorf("lock=%v: dashboard edit error = %q", lock, loc.Query().Get("error"))
+		}
+		o, _ := s.store.Resolve("web")
+		if o.Origin != configsrc.OriginAPI {
+			t.Errorf("lock=%v: origin after dashboard edit = %s, want api", lock, o.Origin)
+		}
+		if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_ports":[8443]}`); w.Code != 200 {
+			t.Errorf("lock=%v: API update: %d %s", lock, w.Code, w.Body)
+		}
+	}
+}
+
+func TestAuth(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("s3cret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]config.Config{
+		"password": {AdminUsername: "admin", AdminPassword: "s3cret"},
+		"hash":     {AdminUsername: "admin", AdminPasswordHash: string(hash)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer(t, cfg)
+			basic := func(u, p string) []string {
+				req, _ := http.NewRequest("GET", "/", nil)
+				req.SetBasicAuth(u, p)
+				return []string{"Authorization", req.Header.Get("Authorization")}
+			}
+
+			w := s.do("GET", "/api/v1/policies", "")
+			if w.Code != 401 || !strings.HasPrefix(w.Header().Get("WWW-Authenticate"), "Basic") {
+				t.Errorf("no credentials: %d %v", w.Code, w.Header())
+			}
+			for _, p := range []string{"/api/v1/health", "/v1/health", "/api/v1/openapi.yaml", "/login"} {
+				if w := s.do("GET", p, ""); w.Code != 200 {
+					t.Errorf("public %s: status %d", p, w.Code)
+				}
+			}
+			for _, p := range []string{"/v1/containers", "/api/v1/tap", "/ws"} {
+				if w := s.do("GET", p, ""); w.Code != 401 {
+					t.Errorf("%s without credentials: status %d, want 401", p, w.Code)
+				}
+			}
+			if w := s.do("GET", "/api/v1/policies", "", basic("admin", "wrong")...); w.Code != 401 {
+				t.Errorf("wrong password: status %d", w.Code)
+			}
+			if w := s.do("GET", "/api/v1/policies", "", basic("root", "s3cret")...); w.Code != 401 {
+				t.Errorf("wrong user: status %d", w.Code)
+			}
+			if w := s.do("GET", "/api/v1/policies", "", basic("admin", "s3cret")...); w.Code != 200 {
+				t.Errorf("basic: status %d", w.Code)
+			}
+			if w := s.do("PUT", "/api/v1/policies/web", `{}`, basic("admin", "s3cret")...); w.Code != 201 {
+				t.Errorf("basic write: status %d", w.Code)
+			}
+
+			tok := decode[struct{ Token string }](t, s.do("POST", "/api/v1/auth/token", "", basic("admin", "s3cret")...)).Token
+			if tok == "" {
+				t.Fatal("empty token")
+			}
+			if w := s.do("GET", "/api/v1/policies", "", "Authorization", "Bearer "+tok); w.Code != 200 {
+				t.Errorf("bearer: status %d", w.Code)
+			}
+			if w := s.do("GET", "/api/v1/policies", "", "Authorization", "Bearer "+tok+"x"); w.Code != 401 {
+				t.Errorf("bad bearer: status %d", w.Code)
+			}
+
+			w = s.do("GET", "/rules?x=1", "")
+			if w.Code != 303 || w.Header().Get("Location") != "/login?next=%2Frules%3Fx%3D1" {
+				t.Errorf("dashboard without session: %d %s", w.Code, w.Header().Get("Location"))
+			}
+			req := httptest.NewRequest("POST", "/login", strings.NewReader("username=admin&password=nope&next=/rules"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w = httptest.NewRecorder()
+			s.h.ServeHTTP(w, req)
+			if !strings.HasPrefix(w.Header().Get("Location"), "/login?error=1") || len(w.Result().Cookies()) != 0 {
+				t.Errorf("failed login: %s %v", w.Header().Get("Location"), w.Result().Cookies())
+			}
+			req = httptest.NewRequest("POST", "/login", strings.NewReader("username=admin&password=s3cret&next=//evil.example"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w = httptest.NewRecorder()
+			s.h.ServeHTTP(w, req)
+			cookies := w.Result().Cookies()
+			if w.Header().Get("Location") != "/" || len(cookies) != 1 || !cookies[0].HttpOnly {
+				t.Fatalf("login: %s %v", w.Header().Get("Location"), cookies)
+			}
+			if w := s.do("GET", "/rules", "", "Cookie", cookies[0].Name+"="+cookies[0].Value); w.Code != 200 {
+				t.Errorf("dashboard with session: status %d", w.Code)
+			}
+			body, _ := io.ReadAll(s.do("GET", "/settings", "", "Cookie", cookies[0].Name+"="+cookies[0].Value).Body)
+			if strings.Contains(string(body), "s3cret") || strings.Contains(string(body), string(hash)) {
+				t.Error("settings page leaks the admin secret")
+			}
+		})
+	}
+}
+
+func TestOpenAPISpecUpToDate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	api := Register(gin.New(), config.Config{}, nil, Deps{})
+	got, err := api.OpenAPI().YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "..", "docs", "openapi.yaml")
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Error("docs/openapi.yaml is stale; run: go test ./internal/api -run TestOpenAPISpecUpToDate -update")
+	}
+}

@@ -2,10 +2,16 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 
 	"blocky/internal/policy"
 	"github.com/caarlos0/env/v11"
+	"golang.org/x/crypto/bcrypt"
+	"gopkg.in/yaml.v3"
 )
 
 // Config holds blocky daemon and client configuration.
@@ -25,13 +31,47 @@ type Config struct {
 	ConfigFile string `env:"BLOCKY_CONFIG_FILE"`
 	// DataDir holds state blocky writes itself, e.g. dashboard-created policies.
 	DataDir string `env:"BLOCKY_DATA_DIR" envDefault:"/var/lib/blocky"`
+
+	// The settings below can also come from the config file's settings
+	// block; the environment wins.
+
+	// LockAPIObjects makes policies created or updated through the REST API
+	// read-only in the dashboard.
+	LockAPIObjects bool `env:"BLOCKY_LOCK_API_OBJECTS"`
+	// With AdminUsername set, the API and the dashboard require credentials:
+	// AdminPassword or a bcrypt AdminPasswordHash.
+	AdminUsername     string `env:"BLOCKY_ADMIN_USERNAME"`
+	AdminPassword     string `env:"BLOCKY_ADMIN_PASSWORD" json:"-"`
+	AdminPasswordHash string `env:"BLOCKY_ADMIN_PASSWORD_HASH" json:"-"`
 }
 
-// Load parses configuration from the environment and validates basic invariants.
-func Load() (Config, error) {
+type fileSettings struct {
+	Settings struct {
+		LockAPIObjects bool `yaml:"lock-api-objects"`
+		Admin          struct {
+			Username     string `yaml:"username"`
+			Password     string `yaml:"password"`
+			PasswordHash string `yaml:"password-hash"`
+		} `yaml:"admin"`
+	} `yaml:"settings"`
+	Containers yaml.Node `yaml:"containers"`
+}
+
+// Load parses configuration from the environment and validates basic
+// invariants. configFile, when set, overrides BLOCKY_CONFIG_FILE; the file's
+// settings block is read once here, policies in it are watched separately.
+func Load(configFile string) (Config, error) {
 	cfg, err := env.ParseAs[Config]()
 	if err != nil {
 		return Config{}, fmt.Errorf("parse env: %w", err)
+	}
+	if configFile != "" {
+		cfg.ConfigFile = configFile
+	}
+	if cfg.ConfigFile != "" {
+		if cfg, err = withFileSettings(cfg); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.MaxRulesPerContainer < 1 || cfg.MaxRulesPerContainer > policy.MaxRulesPerKind {
 		return Config{}, fmt.Errorf("BLOCKY_MAX_RULES_PER_CONTAINER=%d outside [1,%d]",
@@ -46,5 +86,61 @@ func Load() (Config, error) {
 	if cfg.FlowCacheSize < 1 {
 		return Config{}, fmt.Errorf("BLOCKY_FLOW_CACHE_SIZE=%d must be ≥ 1", cfg.FlowCacheSize)
 	}
+	if err := cfg.checkAdmin(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
+
+// withFileSettings fills settings from the config file, then re-applies the
+// environment on top so it wins.
+func withFileSettings(cfg Config) (Config, error) {
+	b, err := os.ReadFile(cfg.ConfigFile)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config file: %w", err)
+	}
+	var doc fileSettings
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return Config{}, fmt.Errorf("parse %s: %w", cfg.ConfigFile, err)
+	}
+	s := doc.Settings
+	cfg.LockAPIObjects = s.LockAPIObjects
+	cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordHash = s.Admin.Username, s.Admin.Password, s.Admin.PasswordHash
+	path := cfg.ConfigFile
+	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD"); ok {
+		cfg.AdminPasswordHash = ""
+	}
+	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD_HASH"); ok {
+		cfg.AdminPassword = ""
+	}
+	if err := env.Parse(&cfg); err != nil {
+		return Config{}, fmt.Errorf("parse env: %w", err)
+	}
+	cfg.ConfigFile = path
+	return cfg, nil
+}
+
+func (c Config) checkAdmin() error {
+	secrets := 0
+	if c.AdminPassword != "" {
+		secrets++
+	}
+	if c.AdminPasswordHash != "" {
+		secrets++
+		if _, err := bcrypt.Cost([]byte(c.AdminPasswordHash)); err != nil {
+			return errors.New("BLOCKY_ADMIN_PASSWORD_HASH is not a bcrypt hash")
+		}
+	}
+	switch {
+	case c.AdminUsername == "" && secrets > 0:
+		return errors.New("an admin password is set but BLOCKY_ADMIN_USERNAME is empty")
+	case c.AdminUsername != "" && secrets != 1:
+		return errors.New("BLOCKY_ADMIN_USERNAME needs exactly one of BLOCKY_ADMIN_PASSWORD and BLOCKY_ADMIN_PASSWORD_HASH")
+	}
+	return nil
+}
+
+// AuthEnabled reports whether an admin user is configured.
+func (c Config) AuthEnabled() bool { return c.AdminUsername != "" }
