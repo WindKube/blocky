@@ -15,5 +15,5 @@
 
 ## CI
 
-- Runners are Blacksmith (`blacksmith-*` labels); add new labels to `.github/actionlint.yaml`, or the actionlint job fails.
+- Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
