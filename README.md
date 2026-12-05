@@ -356,7 +356,7 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_LOG_FORMAT`              | `json`                        | `json` or `console`.                         |
 | `BLOCKY_DOCKER_HOST`             | `unix:///var/run/docker.sock` | Docker daemon endpoint.                      |
 | `BLOCKY_MAX_RULES_PER_CONTAINER` | `16`                          | Cap on rules per container.                  |
-| `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity.            |
+| `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity (LRU)¹.     |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
 | `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
@@ -364,6 +364,12 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
 | `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |
 | `BLOCKY_ADMIN_PASSWORD_HASH`     | unset                         | bcrypt hash of the admin password.           |
+
+¹ A full map evicts the least recently used flow. An evicted tcp/443
+connection that is still open can't be re-judged mid-stream (no ClientHello)
+and is cut with reason `tls-parse-failed`, so size it above the number of
+concurrent flows on the host. A new TCP connection (SYN) is always judged
+again, even if its 5-tuple has a cached verdict.
 
 The last four can also be set in the YAML config file; the environment wins.
 They are read at startup only:

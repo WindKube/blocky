@@ -37,13 +37,25 @@ type Manager struct {
 	resReader *dnsResolvedReader
 }
 
+// Options configure the loaded program. Zero values keep blocky.c's sizes.
+type Options struct {
+	CTMapSize uint32
+}
+
 // New loads the BPF program. Caller must Close() it on shutdown.
-func New(log zerolog.Logger) (*Manager, error) {
+func New(log zerolog.Logger, opts Options) (*Manager, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock rlimit: %w", err)
 	}
+	spec, err := loadBlockyBPF()
+	if err != nil {
+		return nil, fmt.Errorf("load BPF spec: %w", err)
+	}
+	if opts.CTMapSize > 0 {
+		spec.Maps["ct"].MaxEntries = opts.CTMapSize
+	}
 	var objs blockyBPFObjects
-	if err := loadBlockyBPFObjects(&objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&objs, nil); err != nil {
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
 	m := &Manager{

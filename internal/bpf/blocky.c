@@ -9,7 +9,7 @@
 //   policy_ports[{gen, port}]         = 1
 //   policy_resolvers[{gen, ip}]       = 1   DNS servers allowed when n_ports == 0
 //   policy_inbound[{gen, port, proto}] = 1  exposed ports inbound flows may use
-//   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict, last_seen}  LRU_HASH 16384
+//   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict}  LRU_HASH, BLOCKY_CT_MAP_SIZE
 //   events                                                            RINGBUF 256 KiB
 //
 // Userspace writes a new policy under a fresh gen, flips policy_meta[ifindex]
@@ -120,7 +120,6 @@ struct ct_key_t {
 struct ct_val_t {
     __u8  verdict;
     __u8  _pad[3];
-    __u64 last_seen_ns;
 };
 
 struct flow_event_t {
@@ -205,7 +204,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __type(key, struct ct_key_t);
     __type(value, struct ct_val_t);
-    __uint(max_entries, 16384);
+    __uint(max_entries, 16384);   /* default; New() sets BLOCKY_CT_MAP_SIZE */
 } ct SEC(".maps");
 
 struct {
@@ -710,8 +709,7 @@ static __always_inline int match_policy(const struct policy_meta_t *m,
 static __always_inline void ct_put_flags(const struct ct_key_t *ck, __u8 verdict,
                                          __u64 flags)
 {
-    struct ct_val_t v = { .verdict = verdict,
-                          .last_seen_ns = bpf_ktime_get_ns() };
+    struct ct_val_t v = { .verdict = verdict };
     bpf_map_update_elem(&ct, ck, &v, flags);
 }
 

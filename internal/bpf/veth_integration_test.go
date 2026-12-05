@@ -89,7 +89,7 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root (CAP_BPF + CAP_NET_ADMIN); run via task test:integration")
 	}
-	m, err := bpf.New(zerolog.Nop())
+	m, err := bpf.New(zerolog.Nop(), bpf.Options{})
 	if err != nil {
 		var verr *ebpf.VerifierError
 		if errors.As(err, &verr) {
@@ -196,7 +196,7 @@ func TestInboundFlowsGetReplies(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root (CAP_BPF + CAP_NET_ADMIN); run via task test:integration")
 	}
-	m, err := bpf.New(zerolog.Nop())
+	m, err := bpf.New(zerolog.Nop(), bpf.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

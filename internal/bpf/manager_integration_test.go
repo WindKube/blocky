@@ -24,7 +24,7 @@ func TestLoadAndDetach(t *testing.T) {
 		t.Skip("requires root (CAP_BPF + CAP_NET_ADMIN); run via task test:integration")
 	}
 
-	m, err := bpf.New(zerolog.Nop())
+	m, err := bpf.New(zerolog.Nop(), bpf.Options{CTMapSize: 1031})
 	if err != nil {
 		var verr *ebpf.VerifierError
 		if errors.As(err, &verr) {
@@ -33,6 +33,10 @@ func TestLoadAndDetach(t *testing.T) {
 		t.Fatalf("bpf.New: %v", err)
 	}
 	defer func() { _ = m.Close() }()
+
+	if !mapLoaded("ct", 1031) {
+		t.Error("no ct map with max_entries = BLOCKY_CT_MAP_SIZE (1031)")
+	}
 
 	// Detach on a non-existent ifindex must succeed (idempotent).
 	if derr := m.Detach(99999); derr != nil {
@@ -48,5 +52,26 @@ func TestLoadAndDetach(t *testing.T) {
 	// Detach after a failed attach must not panic; an error is acceptable.
 	if derr := m.Detach(0); derr != nil {
 		t.Logf("Detach after failed attach (expected): %v", derr)
+	}
+}
+
+// mapLoaded reports whether the kernel holds a map with this name and size.
+func mapLoaded(name string, size uint32) bool {
+	var id ebpf.MapID
+	for {
+		next, err := ebpf.MapGetNextID(id)
+		if err != nil {
+			return false
+		}
+		id = next
+		m, err := ebpf.NewMapFromID(id)
+		if err != nil {
+			continue
+		}
+		info, err := m.Info()
+		_ = m.Close()
+		if err == nil && info.Name == name && info.MaxEntries == size {
+			return true
+		}
 	}
 }

@@ -21,7 +21,7 @@ type Config struct {
 	LogFormat            string `env:"BLOCKY_LOG_FORMAT" envDefault:"json"`
 	DockerHost           string `env:"BLOCKY_DOCKER_HOST" envDefault:"unix:///var/run/docker.sock"`
 	MaxRulesPerContainer int    `env:"BLOCKY_MAX_RULES_PER_CONTAINER" envDefault:"16"`
-	CTMapSize            int    `env:"BLOCKY_CT_MAP_SIZE" envDefault:"16384"`
+	CTMapSize            uint32 `env:"BLOCKY_CT_MAP_SIZE" envDefault:"16384"`
 	DNSCachePerContainer int    `env:"BLOCKY_DNS_CACHE_PER_CONTAINER" envDefault:"1024"`
 	// FlowCacheSize bounds the in-memory ring of recent flow events. The
 	// /v1/flows endpoint and dashboard WS replay read from it; at 5000
@@ -79,6 +79,9 @@ func Load(configFile string) (Config, error) {
 	}
 	if cfg.LogFormat != "json" && cfg.LogFormat != "console" {
 		return Config{}, fmt.Errorf("BLOCKY_LOG_FORMAT=%q must be json|console", cfg.LogFormat)
+	}
+	if cfg.CTMapSize < 1 {
+		return Config{}, fmt.Errorf("BLOCKY_CT_MAP_SIZE=%d must be ≥ 1", cfg.CTMapSize)
 	}
 	if cfg.DNSCachePerContainer < 1 {
 		return Config{}, fmt.Errorf("BLOCKY_DNS_CACHE_PER_CONTAINER=%d must be ≥ 1", cfg.DNSCachePerContainer)
