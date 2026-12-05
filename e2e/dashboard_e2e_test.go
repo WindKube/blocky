@@ -164,6 +164,14 @@ func TestDashboard(t *testing.T) {
 		must(t, pause.Click())
 		traffic()
 		must(t, expectPW.Locator(rows).Not().ToHaveCount(n))
+
+		// A filter change while paused resumes and shows the replayed rows.
+		must(t, pause.Click())
+		must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(web.Name))
+		must(t, expectPW.Locator(pause).ToHaveText("PAUSE"))
+		must(t, expectPW.Locator(pause).ToHaveAttribute("aria-pressed", "false"))
+		must(t, expectPW.Locator(webRows).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#flow-rows tr:not([data-container='"+web.Name+"'])")).ToHaveCount(0))
 	})
 
 	t.Run("live traffic filters", func(t *testing.T) {

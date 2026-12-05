@@ -155,8 +155,10 @@ document.addEventListener('htmx:wsBeforeMessage', function (e) {
         });
 
         // A new filter makes the server replay the matching history, so start
-        // the table and the chart from scratch.
+        // the table and the chart from scratch. Asking for fresh rows also
+        // resumes: while paused the replay would be dropped.
         document.addEventListener('htmx:wsConfigSend', () => {
+            if (window.__blockyPaused) window.__blockyTogglePause();
             if (tbody) tbody.replaceChildren();
             buckets = newBuckets();
             dirty = true;
