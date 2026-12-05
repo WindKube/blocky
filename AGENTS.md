@@ -111,3 +111,11 @@
 - A failure path after a partial `Attach` must `track` the new ifindexes first: `record` keeps only the record's existing `Ifindexes`, and anything missing there is never detached.
 - `types.Container.Ifindex` (API) is the first of `Ifindexes` (`json:"-"`); detach and `byIfindex` use `Ifindexes`.
 - A dockerd restart without `live-restore` restarts containers under the **same ID** with a new PID and veth. `reconcile`'s unchanged-policy short-circuit therefore also compares the ifindexes and `types.Container.PID` (`json:"-"`); without it the new veth is never attached.
+
+## Scope (`BLOCKY_SCOPE`)
+
+- "Enrolled" = `store.Resolve` finds a policy (any source), not "has the label": `labeled` scope is exactly the pre-scope behaviour. `all` additionally attaches every other container with `types.Policy{Observe: true}`, status `observed`, `HasPolicy=false`, `Origin=""`.
+- Fail-closed (pause, quarantine) is for enrolled containers only: `failClosed(enrolled=false)` records `unobservable:<reason>` and unpauses what blocky paused. `blocky.ignore` only removes a container from `all`; it never exempts a policy, since policies come from the admin and labels from whoever runs the container.
+- `policy_meta` (4096) and `ct` are shared with observed containers: observed veths can exhaust `policy_meta` so a later enrolled container fails to attach (and is paused), and observed flows evict enforced ct entries. Keep README "Scope" in step when changing map sizes.
+- Blocky's own container is found from `/proc/self/mountinfo` (`/containers/<id>/hostname|hosts|resolv.conf`, `docker.SelfID`); it is host-network, so without the check it shows as `unobservable`. `e2e` `Daemon.ID` asserts it is not recorded.
+- `config.Scope` has no `envDefault`: `withFileSettings` re-runs `env.Parse`, which would overwrite the file's `scope:` with the default. `Load` defaults it to `labeled` afterwards.

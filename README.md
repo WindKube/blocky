@@ -53,7 +53,9 @@ Typical use cases:
 ## How it works
 
 Blocky watches the Docker event stream. For each container labelled
-`blocky.enabled=true`, or named by a policy in the YAML file or dashboard:
+`blocky.enabled=true`, or named by a policy in the YAML file or dashboard
+(and, with `BLOCKY_SCOPE=all`, every other container, see
+[Scope](#scope)):
 
 1. The reconciler resolves the host-side end of each of the container's veth
    pairs (one per network, also after `docker network connect`).
@@ -113,9 +115,10 @@ capability list if you want to drop `privileged`.
 
 ## Labels
 
-`blocky.enabled=true` is the opt-in marker. Without it, the container is
-ignored entirely — no BPF attach, no dashboard entry, no events. The rule
-labels compose independently on top of `enabled`.
+`blocky.enabled=true` is the opt-in marker. Without it (and without a policy
+from another source), the container is ignored entirely — no BPF attach, no
+dashboard entry, no events — unless `BLOCKY_SCOPE=all`. The rule labels
+compose independently on top of `enabled`.
 
 | Label                            | Description                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -123,6 +126,7 @@ labels compose independently on top of `enabled`.
 | `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 entries, each ≤ 31 bytes. No `*.` wildcards (see below). |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
 | `blocky.allowed-cidrs`           | Destination allow-list: comma-separated IPv4 addresses (a /32) or CIDR ranges. Any flow to them passes, whatever the port or SNI. Max 64. |
+| `blocky.ignore`                  | With `BLOCKY_SCOPE=all`, don't observe this container. Never exempts it from a policy.                                       |
 
 ### Policy modes
 
@@ -273,6 +277,32 @@ an unchanged policy is not rewritten, so open connections keep their verdicts
 changes the maps' layout, or a new `BLOCKY_CT_MAP_SIZE`, starts with empty maps,
 so containers pass unfiltered until the first sync re-applies their policies.
 
+### Scope
+
+`BLOCKY_SCOPE` picks which containers blocky watches:
+
+- `labeled` (default): only containers with a policy, from a
+  `blocky.enabled` label or any other source.
+- `all`: every running container. One without a policy is attached
+  observe-only (status `observed`): its traffic shows up in live traffic,
+  stats and DNS, and is never blocked. Create a dashboard or API policy for
+  it, or allow a destination from its live traffic (which creates an
+  observe-mode dashboard policy), to start managing it. Label policies work
+  as in `labeled`. Blocky's own container and containers labelled
+  `blocky.ignore=true` are skipped. An observed container blocky can't attach
+  to (host network, macvlan, `container:` netns, ...) is never paused: it is
+  listed as not observable (`unobservable:<reason>`).
+
+Scope `all` costs one TC program per container veth, each packet one hash
+lookup more, and observed traffic shares blocky's limits with enforced
+traffic: at most 4096 attached interfaces (`policy_meta`; once observed
+containers fill it, a container given a policy is paused), one
+connection-tracking entry per observed flow (raise `BLOCKY_CT_MAP_SIZE`, or
+busy observed containers evict enforced flows, see ¹ below), one 256 KiB
+event ring buffer (events beyond it are lost under bursts), and the same
+`BLOCKY_FLOW_CACHE_SIZE` history and `BLOCKY_DNS_CACHE_PER_CONTAINER`
+entries per container.
+
 Blocky attaches from Docker events, so a container's first packets after
 `start` leave before the filter is in place. If the Docker event stream breaks
 (a Docker restart), blocky lists the running containers again on reconnect and
@@ -414,6 +444,7 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
 | `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
+| `BLOCKY_SCOPE`                   | `labeled`                     | `labeled` or `all`, see [Scope](#scope).     |
 | `BLOCKY_LOCK_API_OBJECTS`        | `false`                       | Make API policies read-only in the dashboard. |
 | `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
 | `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |
@@ -425,11 +456,12 @@ and is cut with reason `tls-parse-failed`, so size it above the number of
 concurrent flows on the host. A new TCP connection (SYN) is always judged
 again, even if its 5-tuple has a cached verdict.
 
-The last four can also be set in the YAML config file; the environment wins.
+The last five can also be set in the YAML config file; the environment wins.
 They are read at startup only:
 
 ```yaml
 settings:
+  scope: all
   lock-api-objects: true
   admin:
     username: admin

@@ -35,6 +35,10 @@ import (
 // flow surfaces in the UI for inspection.
 const LabelKeyEnabled = "blocky.enabled"
 
+// LabelKeyIgnore keeps a container without a policy out of BLOCKY_SCOPE=all.
+// It never exempts a container from a policy.
+const LabelKeyIgnore = "blocky.ignore"
+
 // LabelKeyDomains is the docker label carrying the HTTPS SNI allow-list.
 const LabelKeyDomains = "blocky.allowed-https-domains"
 
