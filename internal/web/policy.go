@@ -26,12 +26,10 @@ func flowTargets(ev types.FlowEvent) []configsrc.Target {
 		return nil
 	}
 	port := configsrc.Target{Port: int(ev.DstPort)}
-	if ev.Name == "" || !(ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53) {
-		return []configsrc.Target{port}
-	}
+	named := ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53
 	t, err := configsrc.ParseTarget("domain:" + ev.Name)
 	switch {
-	case err != nil:
+	case !named || err != nil:
 		return []configsrc.Target{port}
 	case ev.DstPort == 53:
 		return []configsrc.Target{t, port}
