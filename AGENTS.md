@@ -31,7 +31,7 @@
 - Policies are keyed by container *name*, not ID. The reconciler feeds Docker labels into the store (`DockerLabels.Set/Upsert/Remove`); that source doesn't talk to Docker itself.
 - Precedence is whole-object: docker › file › api › ui, no field merging. Change `configsrc.Precedence` and the README table together.
 - Every source except Docker labels is all-or-nothing on reload: one bad object keeps the previous snapshot. Docker labels stay per container: an invalid label is kept with `Error` set, `Resolve` skips it in favour of the next valid source, and only with no valid source is the container quarantined (status `quarantined:invalid-label`).
-- Non-Docker sources reject `*.` wildcards because the kernel suffix matcher is a no-op; labels still accept them for backwards compatibility.
+- `*.` wildcards are rejected everywhere (`Object.Policy` returns `ErrWildcard`) because the kernel suffix matcher is a no-op; `FromLabels` also sets `Error` so a wildcard label is invalid like a bad port. `policy.ParseDomains` still parses them for the future hash matcher.
 - yaml.v3 `Decode` returns `io.EOF` for a file with only comments or whitespace; treat it as an empty config, not a parse error.
 - `Source.Watch` must return immediately (start a goroutine if needed): the store registers watchers before the first load so no change is missed.
 - Writes only go through `Store.Create/Update/Upsert/Delete(actor, ...)`; who may edit whom is `Store.CanEdit`, so the dashboard and the API share the same rules. An edit is stored in the higher-precedence of actor and owner: dashboard edits of API objects stay `api`, API updates of dashboard objects move them to `api`.

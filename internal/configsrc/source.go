@@ -62,6 +62,9 @@ func (o Object) Policy(maxRules int) (types.Policy, error) {
 	if err != nil {
 		return types.Policy{}, err
 	}
+	if len(p.Suffix) > 0 {
+		return types.Policy{}, ErrWildcard
+	}
 	ports := make([]string, len(o.Ports))
 	for i, n := range o.Ports {
 		ports[i] = strconv.Itoa(n)
@@ -74,6 +77,10 @@ func (o Object) Policy(maxRules int) (types.Policy, error) {
 	}
 	return p, nil
 }
+
+// ErrWildcard rejects *.example.com entries: the kernel suffix matcher is a
+// no-op, so they would silently never match.
+var ErrWildcard = errors.New("wildcard entries (*.example.com) are not enforced by the datapath yet; list exact names")
 
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
