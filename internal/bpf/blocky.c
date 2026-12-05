@@ -219,55 +219,52 @@ static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip,
 #define MAX_EXT_TOTAL_LEN  2048
 #define MAX_EXT_BODY_LEN   1024
 
-#define MAX_DNS_LABELS     8
 #define DNS_HEADER_LEN     12
 #define DNS_LABEL_MAX      31
 #define DNS_SCAN_LEN       64   /* pow-2; one-shot helper-call sized buffer */
 #define DNS_SCAN_MASK      (DNS_SCAN_LEN - 1)
 
 /* Context for the bpf_loop-driven QNAME walker. Lives on the BPF stack so the
- * callback body is verified once instead of unrolled MAX_DNS_LABELS times. */
+ * callback body is verified once instead of unrolled. */
 struct dns_parse_ctx_t {
     __u8  buf[DNS_SCAN_LEN];      /* 64-byte snapshot of the DNS payload */
     char  out[NAME_BUF_LEN];      /* dotted, lowercased output */
     __u32 pos;                    /* read cursor inside buf */
     __u32 written;                /* write cursor inside out */
+    __u8  label_left;             /* bytes still to copy from the current label */
     __u8  done;                   /* sticky stop flag (also signals error) */
 };
 
+/* One byte per call: a length byte opens a label, then each label byte is
+ * copied on its own call. No inner loop, so the verifier checks the callback
+ * once instead of exploring every label length. */
 static long dns_label_cb(__u32 index, struct dns_parse_ctx_t *ctx)
 {
     if (ctx->done) return 1;
     __u32 pos = ctx->pos;
     if (pos >= DNS_SCAN_LEN - 1) { ctx->done = 1; return 1; }
+    __u8 b = ctx->buf[pos & DNS_SCAN_MASK];
 
-    __u8 label_len = ctx->buf[pos & DNS_SCAN_MASK];
-    if (label_len == 0)             { ctx->done = 1; return 1; }
-    if (label_len & 0xC0)           { ctx->done = 1; return 1; }
-    if (label_len > DNS_LABEL_MAX)  { ctx->done = 1; return 1; }
-    if (pos + 1u + (__u32)label_len > DNS_SCAN_LEN) {
-        ctx->done = 1; return 1;
+    if (ctx->label_left == 0) {
+        if (b == 0 || (b & 0xC0) || b > DNS_LABEL_MAX) { ctx->done = 1; return 1; }
+        if (pos + 1u + (__u32)b > DNS_SCAN_LEN)        { ctx->done = 1; return 1; }
+        __u32 needed = (__u32)b + (ctx->written > 0 ? 1u : 0u);
+        /* Output would overflow: stop cleanly, keep the valid prefix. */
+        if (ctx->written + needed >= MAX_NAME_LEN)     { ctx->done = 1; return 1; }
+        if (ctx->written > 0) {
+            ctx->out[ctx->written & NAME_BUF_MASK] = '.';
+            ctx->written++;
+        }
+        ctx->label_left = b;
+        ctx->pos = pos + 1u;
+        return 0;
     }
 
-    __u32 needed = (__u32)label_len + (ctx->written > 0 ? 1u : 0u);
-    if (ctx->written + needed >= MAX_NAME_LEN) {
-        /* Output would overflow — stop cleanly, keep the valid prefix. */
-        ctx->done = 1; return 1;
-    }
-
-    if (ctx->written > 0) {
-        ctx->out[ctx->written & NAME_BUF_MASK] = '.';
-        ctx->written++;
-    }
-    for (__u32 j = 0; j < DNS_LABEL_MAX; j++) {
-        if (j >= label_len) break;
-        __u32 src = (pos + 1u + j) & DNS_SCAN_MASK;
-        __u8  ch  = ctx->buf[src];
-        if (ch >= 'A' && ch <= 'Z') ch += 32;
-        ctx->out[(ctx->written + j) & NAME_BUF_MASK] = (char)ch;
-    }
-    ctx->written += label_len;
-    ctx->pos     = pos + 1u + (__u32)label_len;
+    if (b >= 'A' && b <= 'Z') b += 32;
+    ctx->out[ctx->written & NAME_BUF_MASK] = (char)b;
+    ctx->written++;
+    ctx->label_left--;
+    ctx->pos = pos + 1u;
     return 0;
 }
 
@@ -298,7 +295,7 @@ static __always_inline int parse_dns_qname(struct __sk_buff *skb,
     if (qdcount == 0) return -1;
 
     ctx.pos = DNS_HEADER_LEN;
-    bpf_loop(MAX_DNS_LABELS, dns_label_cb, &ctx, 0);
+    bpf_loop(DNS_SCAN_LEN, dns_label_cb, &ctx, 0);
 
     if (ctx.written == 0) return -1;
     __builtin_memcpy(out, ctx.out, NAME_BUF_LEN);
@@ -326,55 +323,54 @@ struct dns_resp_ctx_t {
     char  qname[NAME_BUF_LEN];     /* parsed question QNAME */
     __u32 pos;
     __u32 qname_written;
+    __u8  label_left;
     __u8  qname_done;
     __u8  qname_overflow;          /* set when truncation happened in qname */
 };
 
+/* Same one-byte-per-call shape as dns_label_cb. On overflow it keeps walking
+ * (without copying) so pos still ends at the answer section. */
 static long resp_qname_cb(__u32 index, struct dns_resp_ctx_t *ctx)
 {
     if (ctx->qname_done) return 1;
     __u32 pos = ctx->pos;
     if (pos >= DNS_RESP_SCAN_LEN - 1) { ctx->qname_done = 1; return 1; }
+    __u8 b = ctx->buf[pos & DNS_RESP_SCAN_MASK];
 
-    __u8 label_len = ctx->buf[pos & DNS_RESP_SCAN_MASK];
-    if (label_len == 0) {
+    if (ctx->label_left == 0) {
+        if (b == 0) {
+            ctx->pos = pos + 1u;
+            ctx->qname_done = 1;
+            return 1;
+        }
+        if (b & 0xC0) {
+            /* Compression pointer: 2-byte field terminates the QNAME. */
+            ctx->pos = pos + 2u;
+            ctx->qname_done = 1;
+            return 1;
+        }
+        if (b > DNS_LABEL_MAX)                          { ctx->qname_done = 1; return 1; }
+        if (pos + 1u + (__u32)b > DNS_RESP_SCAN_LEN)    { ctx->qname_done = 1; return 1; }
+        __u32 needed = (__u32)b + (ctx->qname_written > 0 ? 1u : 0u);
+        if (ctx->qname_written + needed >= MAX_NAME_LEN) {
+            ctx->qname_overflow = 1;
+            ctx->pos = pos + 1u + (__u32)b;
+            return 0;
+        }
+        if (ctx->qname_written > 0) {
+            ctx->qname[ctx->qname_written & NAME_BUF_MASK] = '.';
+            ctx->qname_written++;
+        }
+        ctx->label_left = b;
         ctx->pos = pos + 1u;
-        ctx->qname_done = 1;
-        return 1;
-    }
-    if (label_len & 0xC0) {
-        /* Compression pointer — 2-byte field terminates the QNAME. */
-        ctx->pos = pos + 2u;
-        ctx->qname_done = 1;
-        return 1;
-    }
-    if (label_len > DNS_LABEL_MAX)              { ctx->qname_done = 1; return 1; }
-    if (pos + 1u + (__u32)label_len > DNS_RESP_SCAN_LEN) {
-        ctx->qname_done = 1; return 1;
-    }
-
-    __u32 needed = (__u32)label_len + (ctx->qname_written > 0 ? 1u : 0u);
-    if (ctx->qname_written + needed >= MAX_NAME_LEN) {
-        /* Output buffer full but we still need to advance pos past the label
-         * so the answer-section walker reads from the right offset. */
-        ctx->qname_overflow = 1;
-        ctx->pos = pos + 1u + (__u32)label_len;
         return 0;
     }
 
-    if (ctx->qname_written > 0) {
-        ctx->qname[ctx->qname_written & NAME_BUF_MASK] = '.';
-        ctx->qname_written++;
-    }
-    for (__u32 j = 0; j < DNS_LABEL_MAX; j++) {
-        if (j >= label_len) break;
-        __u32 src = (pos + 1u + j) & DNS_RESP_SCAN_MASK;
-        __u8  ch  = ctx->buf[src];
-        if (ch >= 'A' && ch <= 'Z') ch += 32;
-        ctx->qname[(ctx->qname_written + j) & NAME_BUF_MASK] = (char)ch;
-    }
-    ctx->qname_written += label_len;
-    ctx->pos            = pos + 1u + (__u32)label_len;
+    if (b >= 'A' && b <= 'Z') b += 32;
+    ctx->qname[ctx->qname_written & NAME_BUF_MASK] = (char)b;
+    ctx->qname_written++;
+    ctx->label_left--;
+    ctx->pos = pos + 1u;
     return 0;
 }
 
@@ -892,7 +888,7 @@ int blocky_response(struct __sk_buff *skb)
      * find where the answer section starts (QNAME terminator + 4 bytes
      * QTYPE/QCLASS). The answer-walker then reads from the skb directly. */
     rctx.pos = DNS_HEADER_LEN;
-    bpf_loop(MAX_DNS_LABELS, resp_qname_cb, &rctx, 0);
+    bpf_loop(DNS_RESP_SCAN_LEN, resp_qname_cb, &rctx, 0);
     if (rctx.qname_written == 0) return TC_ACT_OK;
     if (rctx.pos > DNS_RESP_SCAN_LEN - 4u) return TC_ACT_OK;
     __u32 ans_off = payload_off + rctx.pos + 4u;   /* abs offset of 1st answer */
