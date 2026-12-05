@@ -11,8 +11,8 @@
 
 ## Tests
 
-- Unit tests: `go test -race ./cmd/... ./internal/...`. Plain `go test ./...` also runs `./e2e`, which needs docker, a built binary and sudo.
-- Build tags: `integration` (BPF tests, root + kernel), `chromedp_e2e` (dashboard browser tests).
+- Unit tests: `go test -race ./cmd/... ./internal/...`.
+- Build tags: `integration` (BPF tests, root + kernel), `e2e` (`./e2e`, see below). Lint and vet run with `-tags e2e` so the suite is checked without running it.
 
 ## CI
 
@@ -62,3 +62,21 @@
 - `http.CrossOriginProtection` skips GETs, so it does not cover WebSocket handshakes: the upgraders (`/ws`, `/api/v1/tap`) rely on gorilla's default `CheckOrigin` (Origin host must equal Host; no Origin, as from `blocky tap`, passes). Never set `CheckOrigin` to return true. This doesn't stop DNS rebinding against an unauthenticated daemon, hence the `127.0.0.1:8080` default bind.
 - bcrypt check results are cached (last good password) in `auth.Auth`; without it every Basic-auth API call costs ~50ms.
 - `settings:` in the YAML config file is read once at startup by `config.Load`; the policy watcher ignores it (`fileDoc.Settings`). In compose files write bcrypt hashes with `$$` to escape `$`.
+
+## E2E suite (`e2e/`, `-tags e2e`)
+
+- Needs rootful Docker. blocky runs privileged with host network and PID (like `compose.yaml`); rootless Docker can't load BPF, and its "host" network is rootlesskit's, so neither blocky nor the host-network Chromium is reachable from the test process.
+- `BLOCKY_E2E_IMAGE` skips building the Dockerfile (CI builds it with the `container` job's GHA cache).
+- No test traffic leaves the host: Caddy serves TLS for `allowed.test`/`blocked.test` on 443 and HTTP on 8080, CoreDNS resolves both. The BPF program exempts no destinations, so bridge-local traffic is filtered like internet traffic.
+- A blocked TLS flow hangs (SYN passes, the ClientHello is dropped), so curl runs with `-m 3`. Pair every "blocked" assertion with an "allowed" one from the same client, or a dead target passes the test.
+- The YAML file is polled every 2s; rewrite it in place (`os.WriteFile`) so the bind mount keeps seeing it.
+- playwright-go's module path is now `github.com/mxschmitt/playwright-go` (the playwright-community path fails with a module path mismatch). Only the driver is installed; the browser is `chromedp/headless-shell` reached with `ConnectOverCDP`, so the host needs no browser or GTK libs.
+- Playwright `Fill` sends no key events: filters must trigger on `input`/`change`, not `keyup`.
+- gorilla/websocket: once a read deadline expires the conn is dead, so a "nothing else arrives" read must be the last read.
+
+## Dashboard (`internal/web`)
+
+- htmx, its ws extension and uPlot are vendored in `static/vendor`, not loaded from a CDN. Reference assets only through `static.URL(name)`: content-hashed, served pre-gzipped with `Cache-Control: immutable`.
+- Live rows are out-of-band swaps by the ws extension; `htmx:beforeSwap` never fires for them. Cancel `htmx:wsBeforeMessage` to drop them (pause).
+- WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
+- `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).

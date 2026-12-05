@@ -30,7 +30,7 @@ func Filters() templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 3H2l8 9.5V19l4 2v-8.5L22 3Z\"></path></svg> <span>Filters</span></div></div><form id=\"filters\" ws-send hx-trigger=\"change, keyup changed delay:300ms from:input[type=text]\" style=\"padding:12px 16px; display:flex; flex-direction:column; gap:14px;\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 3H2l8 9.5V19l4 2v-8.5L22 3Z\"></path></svg> <span>Filters</span></div></div><form id=\"filters\" ws-send hx-trigger=\"change, input changed delay:300ms from:input[type=text]\" style=\"padding:12px 16px; display:flex; flex-direction:column; gap:14px;\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

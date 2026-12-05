@@ -1,146 +1,312 @@
-// Package helpers builds testcontainers + daemon lifecycle for e2e tests.
+//go:build e2e
+
+// Package helpers runs blocky and its test peers as containers for the e2e
+// suite.
 package helpers
 
 import (
-	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
+
+	"blocky/internal/types"
+	"github.com/moby/moby/api/types/container"
+	"github.com/testcontainers/testcontainers-go"
 )
 
-// Daemon runs the blocky binary under sudo for the duration of a test session.
+// Options configures one daemon.
+type Options struct {
+	// Env is added to the daemon's environment.
+	Env map[string]string
+	// Config, when set, is written to a host file the daemon watches as its
+	// YAML config file (Daemon.ConfigPath).
+	Config string
+}
+
+// Daemon is a running blocky container. It shares the host's network and
+// PID namespaces, like compose.yaml, so URL is reachable from the test.
 type Daemon struct {
-	APIAddr string
-	cmd     *exec.Cmd
-	stdout  *bytes.Buffer
-	stderr  *bytes.Buffer
+	URL        string
+	ConfigPath string
+	user, pass string
+	http       *http.Client
 }
 
-// StartDaemon launches sudo ./blocky run and waits until /api/v1/health responds.
-// The binary must already be built at the project root (use task build).
-func StartDaemon(t *testing.T, apiAddr string) *Daemon {
+var (
+	imageOnce sync.Once
+	image     string
+	imageErr  error
+)
+
+// blockyImage returns $BLOCKY_E2E_IMAGE, or builds the repo's Dockerfile once.
+func blockyImage(ctx context.Context) (string, error) {
+	if img := os.Getenv("BLOCKY_E2E_IMAGE"); img != "" {
+		return img, nil
+	}
+	imageOnce.Do(func() {
+		p, err := testcontainers.NewDockerProvider()
+		if err != nil {
+			imageErr = err
+			return
+		}
+		defer func() { _ = p.Close() }()
+		image, imageErr = p.BuildImage(ctx, &testcontainers.ContainerRequest{FromDockerfile: testcontainers.FromDockerfile{
+			Context: repoRoot(), Repo: "blocky", Tag: "e2e", KeepImage: true, BuildLogWriter: os.Stderr,
+		}})
+	})
+	return image, imageErr
+}
+
+// StartDaemon starts blocky with the privileges BPF needs and waits for its
+// health endpoint. The container is removed when the test ends.
+func StartDaemon(t *testing.T, o Options) *Daemon {
 	t.Helper()
-	if apiAddr == "" {
-		apiAddr = "127.0.0.1:18080"
+	ctx := context.Background()
+	img, err := blockyImage(ctx)
+	if err != nil {
+		t.Fatalf("blocky image: %v", err)
 	}
-	binary := findBinary(t)
-
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-
-	cmd := exec.Command( //nolint:gosec // test-only helper, binary path is from this repo
-		"sudo", "-n", "-E",
-		"env",
-		"BLOCKY_API_ADDR="+apiAddr,
-		"BLOCKY_LOG_FORMAT=console",
-		"BLOCKY_LOG_LEVEL=debug",
-		binary, "run",
-	)
-	cmd.Stdout = io.MultiWriter(stdout, os.Stderr)
-	cmd.Stderr = io.MultiWriter(stderr, os.Stderr)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start daemon: %v", err)
+	addr := FreeAddr(t)
+	env := map[string]string{
+		"BLOCKY_API_ADDR":   addr,
+		"BLOCKY_LOG_FORMAT": "console",
+		"BLOCKY_LOG_LEVEL":  "debug",
+	}
+	maps.Copy(env, o.Env)
+	binds := []string{
+		testcontainers.MustExtractDockerSocket(ctx) + ":/var/run/docker.sock",
+		"/sys/kernel/btf:/sys/kernel/btf:ro",
+		"/sys/fs/bpf:/sys/fs/bpf",
+	}
+	d := &Daemon{
+		URL:  "http://" + addr,
+		user: env["BLOCKY_ADMIN_USERNAME"], pass: env["BLOCKY_ADMIN_PASSWORD"],
+		http: &http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	if o.Config != "" {
+		dir := t.TempDir()
+		d.ConfigPath = filepath.Join(dir, "blocky.yaml")
+		d.WriteConfig(t, o.Config)
+		binds = append(binds, dir+":/etc/blocky:ro")
+		env["BLOCKY_CONFIG_FILE"] = "/etc/blocky/blocky.yaml"
 	}
 
-	d := &Daemon{APIAddr: apiAddr, cmd: cmd, stdout: stdout, stderr: stderr}
-	t.Cleanup(d.Stop)
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: img,
+			Env:   env,
+			Cmd:   []string{"run"},
+			HostConfigModifier: func(hc *container.HostConfig) {
+				hc.NetworkMode = "host"
+				hc.PidMode = "host"
+				hc.Privileged = true
+				hc.Binds = binds
+			},
+		},
+		Started: true,
+	})
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatalf("start blocky: %v", err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			dumpLogs(t, "blocky", c)
+		}
+	})
 
-	if err := d.waitReady(20 * time.Second); err != nil {
-		t.Fatalf("daemon did not become ready: %v\nstdout: %s\nstderr: %s",
-			err, stdout.String(), stderr.String())
-	}
-	return d
-}
-
-// Stop kills the daemon and waits for sudo to settle.
-func (d *Daemon) Stop() {
-	if d.cmd == nil || d.cmd.Process == nil {
-		return
-	}
-	pgid, err := syscall.Getpgid(d.cmd.Process.Pid)
-	if err == nil {
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	} else {
-		_ = d.cmd.Process.Signal(syscall.SIGTERM)
-	}
-	// Wait briefly, then SIGKILL if needed.
-	done := make(chan struct{})
-	go func() {
-		_ = d.cmd.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		<-done
-	}
-}
-
-func (d *Daemon) waitReady(timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	url := "http://" + d.APIAddr + "/api/v1/health"
-	client := &http.Client{Timeout: 1 * time.Second}
-	for time.Now().Before(deadline) {
-		resp, err := client.Get(url)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := d.http.Get(d.URL + "/api/v1/health")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return nil
+				return d
 			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("blocky not healthy on %s: %v", addr, err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return fmt.Errorf("timeout after %s", timeout)
 }
 
-// findBinary returns the absolute path to ./blocky relative to the project root.
-func findBinary(t *testing.T) string {
+// WriteConfig rewrites the YAML config file in place (same inode, so the
+// bind mount sees it).
+func (d *Daemon) WriteConfig(t *testing.T, yaml string) {
 	t.Helper()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
+	if err := os.WriteFile(d.ConfigPath, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	// e2e package lives at <root>/e2e/...
-	root := wd
+}
+
+// Do sends a request with the admin credentials, if any, and returns the
+// status and body. Redirects are not followed.
+func (d *Daemon) Do(t *testing.T, method, path, body string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, d.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if d.user != "" {
+		req.SetBasicAuth(d.user, d.pass)
+	}
+	return d.Send(t, req)
+}
+
+// Send sends req as is.
+func (d *Daemon) Send(t *testing.T, req *http.Request) (int, []byte) {
+	t.Helper()
+	resp, err := d.http.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.Method, req.URL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, b
+}
+
+// Form posts a dashboard form and returns the redirect's query, e.g.
+// ok=web+created or error=....
+func (d *Daemon) Form(t *testing.T, path string, form url.Values) url.Values {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, d.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if d.user != "" {
+		req.SetBasicAuth(d.user, d.pass)
+	}
+	resp, err := d.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusSeeOther || err != nil {
+		t.Fatalf("POST %s: status %d, location %q", path, resp.StatusCode, resp.Header.Get("Location"))
+	}
+	return loc.Query()
+}
+
+// JSON GETs path and decodes the body into v.
+func (d *Daemon) JSON(t *testing.T, path string, v any) {
+	t.Helper()
+	code, b := d.Do(t, http.MethodGet, path, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", path, code, b)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+}
+
+// Container returns the daemon's record for a container name.
+func (d *Daemon) Container(t *testing.T, name string) (types.Container, bool) {
+	t.Helper()
+	var out struct{ Containers []types.Container }
+	d.JSON(t, "/api/v1/containers", &out)
+	for _, c := range out.Containers {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return types.Container{}, false
+}
+
+// WaitContainer waits until the record for name satisfies ok; ok gets
+// found=false while the daemon doesn't know the container.
+func (d *Daemon) WaitContainer(t *testing.T, name string, ok func(c types.Container, found bool) bool) types.Container {
+	t.Helper()
+	var c types.Container
+	var found bool
+	Eventually(t, 20*time.Second, func() bool {
+		c, found = d.Container(t, name)
+		return ok(c, found)
+	}, func() string { return fmt.Sprintf("container %s: found=%v %+v", name, found, c) })
+	return c
+}
+
+// WaitFlow waits for a flow event from /api/v1/flows that satisfies ok.
+func (d *Daemon) WaitFlow(t *testing.T, desc string, ok func(types.FlowEvent) bool) types.FlowEvent {
+	t.Helper()
+	var hit types.FlowEvent
+	Eventually(t, 15*time.Second, func() bool {
+		var out struct{ Flows []types.FlowEvent }
+		d.JSON(t, "/api/v1/flows", &out)
+		for _, ev := range out.Flows {
+			if ok(ev) {
+				hit = ev
+				return true
+			}
+		}
+		return false
+	}, func() string { return "no flow event: " + desc })
+	return hit
+}
+
+// Eventually polls cond until it is true or the timeout expires.
+func Eventually(t *testing.T, timeout time.Duration, cond func() bool, msg func() string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %s: %s", timeout, msg())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// FreeAddr returns a loopback address with a port nothing listens on.
+func FreeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+func dumpLogs(t *testing.T, name string, c testcontainers.Container) {
+	t.Helper()
+	r, err := c.Logs(context.Background())
+	if err != nil {
+		return
+	}
+	defer func() { _ = r.Close() }()
+	b, _ := io.ReadAll(r)
+	t.Logf("%s logs:\n%s", name, b)
+}
+
+func repoRoot() string {
+	dir, _ := os.Getwd()
 	for {
-		_, err := os.Stat(filepath.Join(root, "go.mod"))
-		if err == nil {
-			break
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
 		}
-		parent := filepath.Dir(root)
-		if parent == root {
-			t.Fatalf("could not locate go.mod from %s", wd)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			panic("go.mod not found")
 		}
-		root = parent
-	}
-	bin := filepath.Join(root, "blocky")
-	if _, err := os.Stat(bin); err != nil {
-		t.Fatalf("blocky binary not found at %s — run `task build` first", bin)
-	}
-	return bin
-}
-
-// Stdout returns daemon stdout captured so far (for test debugging).
-func (d *Daemon) Stdout() string { return d.stdout.String() }
-
-// Stderr returns daemon stderr captured so far (for test debugging).
-func (d *Daemon) Stderr() string { return d.stderr.String() }
-
-// CheckSudoNoPassword fails the test fast if `sudo -n true` doesn't work.
-func CheckSudoNoPassword(t *testing.T) {
-	t.Helper()
-	out, err := exec.Command("sudo", "-n", "true").CombinedOutput()
-	if err != nil {
-		t.Skipf("sudo -n true failed (need passwordless sudo for e2e): %v: %s",
-			err, strings.TrimSpace(string(out)))
+		dir = parent
 	}
 }

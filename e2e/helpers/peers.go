@@ -1,0 +1,143 @@
+//go:build e2e
+
+package helpers
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"github.com/testcontainers/testcontainers-go/wait"
+)
+
+// Hostnames the target serves over TLS. Policies allow AllowedHost.
+const (
+	AllowedHost = "allowed.test"
+	BlockedHost = "blocked.test"
+)
+
+const caddyfile = `{
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
+	admin off
+}
+https://allowed.test, https://blocked.test {
+	tls internal
+	respond "ok"
+}
+http://:8080 {
+	respond "ok"
+}
+`
+
+// Peers are the servers client containers talk to: Caddy answering TLS for
+// AllowedHost and BlockedHost on 443 and plain HTTP on 8080, and CoreDNS
+// resolving both names to it. No test traffic leaves the host.
+type Peers struct {
+	TargetIP, DNSIP string
+}
+
+// StartPeers starts the target and the DNS server.
+func StartPeers(t *testing.T) Peers {
+	t.Helper()
+	target := start(t, testcontainers.ContainerRequest{
+		Image:      "caddy:2.10-alpine",
+		Files:      []testcontainers.ContainerFile{{Reader: strings.NewReader(caddyfile), ContainerFilePath: "/etc/caddy/Caddyfile", FileMode: 0o644}},
+		WaitingFor: wait.ForLog("serving initial configuration"),
+	})
+	var p Peers
+	p.TargetIP = ip(t, target)
+	corefile := fmt.Sprintf(".:53 {\n\thosts {\n\t\t%s %s %s\n\t}\n}\n", p.TargetIP, AllowedHost, BlockedHost)
+	dns := start(t, testcontainers.ContainerRequest{
+		Image:      "coredns/coredns:1.12.4",
+		Cmd:        []string{"-conf", "/Corefile"},
+		Files:      []testcontainers.ContainerFile{{Reader: strings.NewReader(corefile), ContainerFilePath: "/Corefile", FileMode: 0o644}},
+		WaitingFor: wait.ForLog("CoreDNS-"),
+	})
+	p.DNSIP = ip(t, dns)
+	return p
+}
+
+// Client is a long-running curl container to run requests from.
+type Client struct {
+	Name  string
+	peers Peers
+	c     testcontainers.Container
+}
+
+// StartClient starts a client named name with the given Docker labels. It
+// resolves names through the peers' DNS server.
+func StartClient(t *testing.T, p Peers, name string, labels map[string]string) *Client {
+	t.Helper()
+	dns := netip.MustParseAddr(p.DNSIP)
+	c := start(t, testcontainers.ContainerRequest{
+		Image:      "curlimages/curl:8.17.0",
+		Name:       name,
+		Labels:     labels,
+		Entrypoint: []string{"sleep", "3600"},
+		HostConfigModifier: func(hc *container.HostConfig) {
+			hc.DNS = []netip.Addr{dns}
+		},
+	})
+	return &Client{Name: name, peers: p, c: c}
+}
+
+// HTTPS fetches https://host/ and reports whether it succeeded. With
+// resolve, host is pinned to the target's IP and no DNS query is sent.
+func (c *Client) HTTPS(t *testing.T, host string, resolve bool) bool {
+	t.Helper()
+	args := []string{"-k", "https://" + host + "/"}
+	if resolve {
+		args = append(args, "--resolve", host+":443:"+c.peers.TargetIP)
+	}
+	return c.curl(t, args...)
+}
+
+// HTTP fetches http://<target>:8080/ and reports whether it succeeded.
+func (c *Client) HTTP(t *testing.T) bool {
+	t.Helper()
+	return c.curl(t, "http://"+c.peers.TargetIP+":8080/")
+}
+
+func (c *Client) curl(t *testing.T, args ...string) bool {
+	t.Helper()
+	cmd := append([]string{"curl", "-sS", "-m", "3", "-o", "/dev/null"}, args...)
+	code, out, err := c.c.Exec(context.Background(), cmd, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatalf("exec %v: %v", cmd, err)
+	}
+	b, _ := io.ReadAll(out)
+	t.Logf("%s: %s → exit %d %s", c.Name, strings.Join(args, " "), code, strings.TrimSpace(string(b)))
+	return code == 0
+}
+
+func start(t *testing.T, req testcontainers.ContainerRequest) testcontainers.Container {
+	t.Helper()
+	c, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{
+		ContainerRequest: req, Started: true,
+	})
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatalf("start %s: %v", req.Image, err)
+	}
+	return c
+}
+
+func ip(t *testing.T, c testcontainers.Container) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	addr, err := c.ContainerIP(ctx)
+	if err != nil || addr == "" {
+		t.Fatalf("container ip: %q %v", addr, err)
+	}
+	return addr
+}
