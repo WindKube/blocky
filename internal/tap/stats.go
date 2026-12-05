@@ -158,9 +158,10 @@ func (h *Hub) Aggregate(opts AggregateOptions) Aggregate {
 			perContainerSpark[key] = spark
 		}
 		spark[idx]++
-		if ev.Verdict == types.VerdictAllow {
+		switch ev.Verdict {
+		case types.VerdictAllow:
 			cs.Allow++
-		} else if ev.Verdict == types.VerdictDrop {
+		case types.VerdictDrop:
 			cs.Block++
 		}
 		a.PerContainer[key] = cs

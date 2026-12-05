@@ -72,8 +72,11 @@ func (d *Daemon) Stop() {
 		_ = d.cmd.Process.Signal(syscall.SIGTERM)
 	}
 	// Wait briefly, then SIGKILL if needed.
-	done := make(chan error, 1)
-	go func() { done <- d.cmd.Wait() }()
+	done := make(chan struct{})
+	go func() {
+		_ = d.cmd.Wait()
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

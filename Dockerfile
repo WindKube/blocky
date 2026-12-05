@@ -47,9 +47,6 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
-# templ CLI (HTML generator) — version pinned to match go.mod.
-RUN go install github.com/a-h/templ/cmd/templ@v0.3.1020
-
 # Standalone tailwindcss CLI (no node/npm required). Picks the right binary
 # for the build architecture so the image works on both amd64 and arm64.
 RUN ARCH="$(dpkg --print-architecture)" \
@@ -68,7 +65,7 @@ COPY . .
 # Generate everything: templ → _templ.go, tailwind → tailwind.css, bpf2go →
 # embedded BPF bytes. The Taskfile knows these orderings; we replay them here
 # without depending on Task being installed in the image.
-RUN templ generate ./internal/web/...
+RUN go tool templ generate ./internal/web/...
 RUN tailwindcss \
         -i internal/web/static/tailwind.src.css \
         -o internal/web/static/tailwind.css \

@@ -13,8 +13,8 @@ tasks:
       - task --list
 
   install:prereqs:
-    desc: Install build prerequisites (clang, llvm, libbpf, golangci-lint, templ, tailwindcss)
-    deps: [install:templ, install:tailwind]
+    desc: Install build prerequisites (clang, llvm, libbpf, golangci-lint, tailwindcss)
+    deps: [install:tailwind]
     cmds:
       - sudo apt-get update
       - sudo apt-get install -y clang llvm libbpf-dev
@@ -27,13 +27,6 @@ tasks:
       - command -v clang
       - command -v golangci-lint
       - test -f /usr/include/bpf/bpf_helpers.h || test -f /usr/include/aarch64-linux-gnu/bpf/bpf_helpers.h || test -f /usr/include/x86_64-linux-gnu/bpf/bpf_helpers.h
-
-  install:templ:
-    desc: Install the templ CLI into $(go env GOPATH)/bin
-    cmds:
-      - go install github.com/a-h/templ/cmd/templ@latest
-    status:
-      - test -x "$(go env GOPATH)/bin/templ"
 
   install:tailwind:
     desc: Download the standalone tailwindcss CLI into ./bin (Linux x64 or arm64)
@@ -77,7 +70,7 @@ tasks:
   gen:templ:
     desc: Generate _templ.go files from .templ sources
     cmds:
-      - PATH="$(go env GOPATH)/bin:$PATH" templ generate ./internal/web/...
+      - go tool templ generate ./internal/web/...
 
   gen:tailwind:
     desc: Build tailwind.css from .templ content using the standalone CLI (v4)
