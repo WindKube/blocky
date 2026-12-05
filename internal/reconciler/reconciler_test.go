@@ -321,3 +321,25 @@ func TestScopeAllKeepsPolicyContainersFailClosed(t *testing.T) {
 	}
 	h.wantCalls(t, "pause c1", "unpause c1")
 }
+
+// A container that loses its policy and then can't be observed must not
+// keep enforcing the old policy on the veth it was attached to.
+func TestUnobservableContainerIsDetached(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.r.cfg.Scope = config.ScopeAll
+	var detached []int
+	h.r.detach = func(ifindex int) error {
+		detached = append(detached, ifindex)
+		return nil
+	}
+	h.r.byID["c1"] = &types.Container{ID: "c1", Name: "web", HasPolicy: true, Status: "active", Ifindexes: []int{7}}
+	h.r.byIfindex[7] = "c1"
+	h.run(t, hostNet("running", nil))
+	rec, _ := h.r.Get("c1")
+	if !slices.Equal(detached, []int{7}) || rec.Status != "unobservable:veth-not-found" || len(rec.Ifindexes) != 0 {
+		t.Fatalf("detached %v, record %+v", detached, rec)
+	}
+	if _, ok := h.r.LookupByIfindex(7); ok {
+		t.Fatal("ifindex 7 still mapped")
+	}
+}

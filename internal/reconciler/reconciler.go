@@ -55,7 +55,8 @@ type Reconciler struct {
 	// prunedRestored is set once links restored from pins were checked.
 	prunedRestored bool
 	// self is blocky's own container ID, never observed.
-	self string
+	self   string
+	detach func(ifindex int) error
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -84,6 +85,9 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		self:          docker.SelfID(),
 		byID:          map[string]*types.Container{},
 		byIfindex:     map[int]string{},
+	}
+	if bm != nil {
+		r.detach = bm.Detach
 	}
 	if cfg.DataDir != "" {
 		r.statePath = filepath.Join(cfg.DataDir, StateFile)
@@ -427,10 +431,11 @@ func (r *Reconciler) containerResolvers(c docker.Container) []string {
 // (e.g. host networking), so it never runs unfiltered. Only if the pause
 // itself fails is the container left running, with a failed:* status. A
 // container someone else paused stays paused but is not adopted, so blocky
-// never unpauses it. A container without a policy (enrolled false) is only
-// marked unobservable.
+// never unpauses it. A container without a policy (enrolled false) is
+// detached, so no earlier policy stays enforced, and marked unobservable.
 func (r *Reconciler) failClosed(ctx context.Context, c docker.Container, origin string, enrolled bool, pol types.Policy, reason string) {
 	if !enrolled {
+		r.applyDetach(c.ID)
 		r.resume(ctx, c)
 		r.record(c, origin, false, pol, "unobservable:"+reason)
 		return
@@ -513,7 +518,7 @@ func (r *Reconciler) detachIfindex(id string, ifindex int) {
 		delete(r.byIfindex, ifindex)
 	}
 	r.mu.Unlock()
-	if err := r.bpf.Detach(ifindex); err != nil {
+	if err := r.detach(ifindex); err != nil {
 		r.log.Error().Err(err).Str("container", id).Int("ifindex", ifindex).
 			Msg("bpf detach failed")
 		return
