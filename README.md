@@ -196,8 +196,8 @@ to the API.
 ### Allow and block from live traffic
 
 On the Live traffic page each row has a control for its destination: the TLS
-SNI name for HTTPS (and the queried name for DNS), the destination port for
-anything else. IPs have none: rules match names and ports, and a name rule
+SNI name for HTTPS, the destination port for anything else, and both the
+queried name and port 53 for DNS. IPs have none: rules match names and ports, and a name rule
 covers every IP the name resolves to. The control shows whether the
 container's policy allows it (`allowed`, `blocked`, `would block` in observe
 mode, `no rules`); **+** adds it to the allow-list and **−** removes it, as a
@@ -215,7 +215,8 @@ dashboard edit (`ui`) through the same rules as the Rules page:
 - Changing an enforced policy asks for confirmation, since it cuts the
   container's open HTTPS connections. Each change can be undone from the
   notice it shows, unless the policy changed again since, and is logged with
-  the admin user and client address.
+  the admin user and client address. New rows wait while the pointer is over
+  the table, so a button never moves under the cursor.
 
 The YAML file and the dashboard are validated as a whole: an invalid entry
 (bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay

@@ -16,23 +16,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// flowTargets lists what a policy could allow or block for ev: the SNI or
-// queried name of HTTPS and DNS flows, the destination port of the others.
+// flowTargets lists what a policy could allow or block for ev: the SNI of
+// an HTTPS flow, the destination port of the others. A DNS flow gets both
+// its queried name (for HTTPS to it) and port 53, which a port list gates.
 // Never the IP: policies have no IP rules, and a name rule covers every IP
 // the name resolves to.
 func flowTargets(ev types.FlowEvent) []configsrc.Target {
-	if ev.ContainerName == "" || !configsrc.ValidName(ev.ContainerName) {
+	if ev.ContainerName == "" || !configsrc.ValidName(ev.ContainerName) || ev.DstPort == 0 {
 		return nil
 	}
-	if ev.Name != "" && (ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53) {
-		if t, err := configsrc.ParseTarget("domain:" + ev.Name); err == nil {
-			return []configsrc.Target{t}
-		}
+	port := configsrc.Target{Port: int(ev.DstPort)}
+	if ev.Name == "" || !(ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53) {
+		return []configsrc.Target{port}
 	}
-	if ev.DstPort > 0 {
-		return []configsrc.Target{{Port: int(ev.DstPort)}}
+	t, err := configsrc.ParseTarget("domain:" + ev.Name)
+	switch {
+	case err != nil:
+		return []configsrc.Target{port}
+	case ev.DstPort == 53:
+		return []configsrc.Target{t, port}
 	}
-	return nil
+	return []configsrc.Target{t}
 }
 
 func ctlKey(container string, t configsrc.Target) string {

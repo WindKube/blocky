@@ -34,9 +34,47 @@ window.__blockyTogglePause = function () {
         btn.setAttribute('aria-pressed', window.__blockyPaused ? 'true' : 'false');
     }
 };
+// Rows arriving while the pointer is over a table with policy buttons are
+// held and inserted once it leaves, so a button never moves under the cursor
+// and a click can't land on another row's allow/block.
+var heldRows = [];
+function overPolicyRows() {
+    var t = document.getElementById('flow-rows');
+    return !!t && t.matches(':hover') && !!t.querySelector('.pctl');
+}
 document.addEventListener('htmx:wsBeforeMessage', function (e) {
-    if (window.__blockyPaused && String(e.detail.message).lastIndexOf('<tbody', 0) === 0) e.preventDefault();
+    var msg = String(e.detail.message);
+    if (msg.lastIndexOf('<tbody', 0) !== 0) return;
+    if (window.__blockyPaused) {
+        e.preventDefault();
+    } else if (overPolicyRows()) {
+        e.preventDefault();
+        heldRows.push(msg);
+        if (heldRows.length > 500) heldRows.shift();
+    }
 });
+document.addEventListener('mouseout', function (e) {
+    var tbody = document.getElementById('flow-rows');
+    if (!heldRows.length || !tbody || tbody.contains(e.relatedTarget)) return;
+    var rows = heldRows;
+    heldRows = [];
+    for (var i = 0; i < rows.length; i++) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = '<table>' + rows[i] + '</table>';
+        var tr = tpl.content.querySelector('tr');
+        if (!tr) continue;
+        tbody.insertBefore(tr, tbody.firstChild);
+        // Control updates sent while the row was held went to the visible
+        // copies only; take their state.
+        tr.querySelectorAll('.pctl').forEach(function (ctl) {
+            var key = Array.from(ctl.classList).find(function (c) { return c.indexOf('pc-') === 0; });
+            var cur = key && Array.from(document.getElementsByClassName(key)).find(function (el) { return !tr.contains(el); });
+            if (cur) ctl.replaceWith(cur.cloneNode(true));
+        });
+        htmx.process(tr);
+    }
+});
+document.addEventListener('htmx:wsConfigSend', function () { heldRows = []; });
 
 (function () {
     'use strict';

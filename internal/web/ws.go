@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"slices"
 	"time"
 
 	"blocky/internal/configsrc"
@@ -180,8 +181,8 @@ type ctlEntry struct {
 	target    configsrc.Target
 }
 
-// ctlSet remembers the controls sent on a connection, oldest first, dropping
-// the oldest beyond max (the browser trims old rows too).
+// ctlSet remembers the controls sent on a connection, least recently sent
+// first, dropping the oldest beyond max (the browser trims old rows too).
 type ctlSet struct {
 	max   int
 	m     map[string]ctlEntry
@@ -192,6 +193,8 @@ func newCtlSet(max int) *ctlSet { return &ctlSet{max: max, m: map[string]ctlEntr
 
 func (s *ctlSet) add(key, container string, t configsrc.Target) {
 	if _, ok := s.m[key]; ok {
+		i := slices.Index(s.order, key)
+		s.order = append(slices.Delete(s.order, i, i+1), key)
 		return
 	}
 	s.m[key] = ctlEntry{container, t}

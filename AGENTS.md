@@ -94,6 +94,7 @@
 - Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match). Pause drops only messages starting with `<tbody`.
 - htmx-driven writes answer 200 with an error toast: htmx doesn't swap 4xx, and Chrome logs a 4xx as a console error, which the e2e `watch` reports.
 - Unavailable controls use `aria-disabled` (a `disabled` button shows no tooltip). Playwright treats `aria-disabled="true"` as disabled, so clicking one needs `Force`.
+- While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state): rows prepended under the cursor made clicks, Playwright's included, land on another row's button.
 - Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
 
 ## Reconciler (`internal/reconciler`)

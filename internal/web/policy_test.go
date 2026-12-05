@@ -42,7 +42,7 @@ func TestFlowTargets(t *testing.T) {
 		want []string
 	}{
 		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "tcp", DstPort: 443}, []string{"domain:a.test"}},
-		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "udp", DstPort: 53}, []string{"domain:a.test"}},
+		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "udp", DstPort: 53}, []string{"domain:a.test", "port:53"}},
 		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "tcp", DstPort: 8080}, []string{"port:8080"}},
 		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 443, DstIP: "10.0.0.1"}, []string{"port:443"}},
 		{types.FlowEvent{ContainerID: "abc", Name: "a.test", Protocol: "tcp", DstPort: 443}, nil},
@@ -73,6 +73,15 @@ func TestPolicyCtl(t *testing.T) {
 	if c.State != "blocked" || c.Allow.On || !strings.Contains(c.Allow.Title, "53 and 443") {
 		t.Errorf("port on a DNS+HTTPS policy: %+v", c)
 	}
+	ctx := context.Background()
+	if err := h.store.Create(ctx, configsrc.OriginUI, configsrc.Object{Name: "ports", Domains: []string{"a.test"}, Ports: []int{443}}); err != nil {
+		t.Fatal(err)
+	}
+	c = h.policyCtl("ports", configsrc.Target{Port: 53})
+	if c.State != "blocked" || !c.Allow.On {
+		t.Errorf("dns on a port list without 53: %+v", c)
+	}
+
 	c = h.policyCtl("labelled", dom("a.test"))
 	if c.State != "observed" || c.Allow.On || c.Block.On || !strings.Contains(c.Allow.Title, "labels on container c1abcdef") {
 		t.Errorf("label-owned: %+v", c)
@@ -203,5 +212,16 @@ func TestWSPushesPolicyControls(t *testing.T) {
 	upd := read()
 	if !strings.Contains(upd, `hx-swap-oob="outerHTML:.`+key+`"`) || !strings.Contains(upd, `data-state="allowed"`) {
 		t.Fatalf("update: %s", upd)
+	}
+}
+
+func TestCtlSetKeepsRecentlySent(t *testing.T) {
+	s := newCtlSet(2)
+	s.add("a", "web", configsrc.Target{Port: 1})
+	s.add("b", "web", configsrc.Target{Port: 2})
+	s.add("a", "web", configsrc.Target{Port: 1})
+	s.add("c", "web", configsrc.Target{Port: 3})
+	if !slices.Equal(s.order, []string{"a", "c"}) || len(s.m) != 2 {
+		t.Fatalf("order %v, map %v", s.order, s.m)
 	}
 }
