@@ -334,7 +334,15 @@ func TestUnobservableContainerIsDetached(t *testing.T) {
 	}
 	h.r.byID["c1"] = &types.Container{ID: "c1", Name: "web", HasPolicy: true, Status: "active", Ifindexes: []int{7}}
 	h.r.byIfindex[7] = "c1"
+	h.r.setIPsLocked("c1", []string{"172.17.0.9"})
+	h.r.byID["c1"].IPs = []string{"172.17.0.9"}
+	if c, ok := h.r.LookupByIP("172.17.0.9"); !ok || c.ID != "c1" {
+		t.Fatalf("LookupByIP before = %+v, %v", c, ok)
+	}
 	h.run(t, hostNet("running", nil))
+	if _, ok := h.r.LookupByIP("172.17.0.9"); ok {
+		t.Fatal("IP of a detached container still mapped")
+	}
 	rec, _ := h.r.Get("c1")
 	if !slices.Equal(detached, []int{7}) || rec.Status != "unobservable:veth-not-found" || len(rec.Ifindexes) != 0 {
 		t.Fatalf("detached %v, record %+v", detached, rec)
