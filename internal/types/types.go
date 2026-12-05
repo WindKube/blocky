@@ -77,7 +77,8 @@ type Container struct {
 	HasPolicy bool      `json:"has_policy"`
 	Policy    Policy    `json:"policy"`
 	Origin    string    `json:"origin,omitempty"` // config source the policy came from
-	Ifindex   int       `json:"ifindex"`
+	Ifindex   int       `json:"ifindex"`          // first of Ifindexes
+	Ifindexes []int     `json:"-"`                // host-side veth of every interface
 	PID       int       `json:"-"`
 	Status    string    `json:"status"` // active|quarantined|paused|failed|skipped
 	CreatedAt time.Time `json:"created_at,omitempty"`

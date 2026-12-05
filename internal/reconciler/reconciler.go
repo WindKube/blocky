@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,6 +214,17 @@ func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 		r.running[c.ID] = c
 		r.labels.Upsert(c)
 		r.reconcile(ctx, c)
+	case "network-connect", "network-disconnect":
+		if _, ok := r.running[e.ID]; !ok {
+			return
+		}
+		c, err := r.docker.Inspect(ctx, e.ID)
+		if err != nil {
+			r.log.Warn().Err(err).Str("id", e.ID).Str("action", e.Action).Msg("inspect failed")
+			return
+		}
+		r.running[c.ID] = c
+		r.reconcile(ctx, c)
 	case "die", "destroy":
 		delete(r.running, e.ID)
 		_, known := r.resolvers[e.ID]
@@ -269,65 +281,81 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
 	}
-	// A container restarted under the same ID (dockerd restart without
-	// live-restore) has a new PID and veth: never short-circuit it.
-	if cur, ok := r.Get(c.ID); ok && cur.PID == c.PID && cur.Status == status && cur.Origin == origin &&
-		reflect.DeepEqual(cur.Policy, pol) {
-		return
-	}
 
 	if c.NetworkMode == "none" {
 		r.record(c, origin, true, pol, "skipped:no-network")
 		r.resume(ctx, c)
 		return
 	}
-	ifindex, err := netns.FindHostVethIfindex(c.PID)
+	// Containers sharing a netns share its veth and so its policy.
+	if strings.HasPrefix(c.NetworkMode, "container:") {
+		r.failClosed(ctx, c, origin, pol, "shared-netns")
+		return
+	}
+	ifindexes, err := netns.FindHostVeths(c.PID)
 	if err != nil {
+		reason := "veth-not-found"
+		if errors.Is(err, netns.ErrUnfilterable) {
+			reason = "unfilterable-interface"
+		}
 		r.log.Warn().Err(err).Str("container", c.ID).Msg("veth lookup failed; pausing")
-		r.failClosed(ctx, c, origin, pol, "veth-not-found")
+		r.failClosed(ctx, c, origin, pol, reason)
+		return
+	}
+	cur, known := r.Get(c.ID)
+	if known && cur.PID == c.PID && cur.Status == status && cur.Origin == origin &&
+		reflect.DeepEqual(cur.Policy, pol) && slices.Equal(cur.Ifindexes, ifindexes) {
 		return
 	}
 	if status == "active" {
-		err = r.bpf.Attach(ifindex, pol)
-		if err != nil {
-			r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
-				Msg("bpf attach failed; quarantining")
-			status = "quarantined:bpf-attach-failed"
+		for _, ifindex := range ifindexes {
+			if err := r.bpf.Attach(ifindex, pol); err != nil {
+				r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
+					Msg("bpf attach failed; quarantining")
+				status = "quarantined:bpf-attach-failed"
+				break
+			}
 		}
 	}
 	if status != "active" {
-		if err := r.bpf.Quarantine(ifindex); err != nil {
-			r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
-				Msg("bpf quarantine failed; pausing")
-			r.failClosed(ctx, c, origin, pol, "bpf-attach-failed")
-			return
+		for _, ifindex := range ifindexes {
+			if err := r.bpf.Quarantine(ifindex); err != nil {
+				r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
+					Msg("bpf quarantine failed; pausing")
+				r.track(c.ID, ifindexes)
+				r.failClosed(ctx, c, origin, pol, "bpf-attach-failed")
+				return
+			}
 		}
 	}
 	r.resume(ctx, c)
+	for _, old := range cur.Ifindexes {
+		if !slices.Contains(ifindexes, old) {
+			r.detachIfindex(c.ID, old)
+		}
+	}
 
 	r.mu.Lock()
-	rec := &types.Container{
+	r.byID[c.ID] = &types.Container{
 		ID:        c.ID,
 		Name:      c.Name,
 		Image:     c.Image,
 		HasPolicy: true,
 		Policy:    pol,
 		Origin:    origin,
-		Ifindex:   ifindex,
+		Ifindex:   ifindexes[0],
+		Ifindexes: ifindexes,
 		Status:    status,
 		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}
-	// Reattach: drop old ifindex mapping if any.
-	if old, ok := r.byID[c.ID]; ok && old.Ifindex != ifindex {
-		delete(r.byIfindex, old.Ifindex)
+	for _, ifindex := range ifindexes {
+		r.byIfindex[ifindex] = c.ID
 	}
-	r.byID[c.ID] = rec
-	r.byIfindex[ifindex] = c.ID
 	r.mu.Unlock()
 
-	r.log.Info().Str("container", c.ID).Str("name", c.Name).Int("ifindex", ifindex).
+	r.log.Info().Str("container", c.ID).Str("name", c.Name).Ints("ifindexes", ifindexes).
 		Str("origin", origin).Str("status", status).Strs("exact", pol.Exact).
 		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Msg("attached")
 }
@@ -397,37 +425,62 @@ func (r *Reconciler) setStatus(id, status string) {
 	}
 }
 
+// track adds ifindexes to id's record before a failure path records it, so
+// a program attached to some of them is still detached later.
+func (r *Reconciler) track(id string, ifindexes []int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.byID[id]
+	if !ok {
+		rec = &types.Container{ID: id}
+		r.byID[id] = rec
+	}
+	for _, ifindex := range ifindexes {
+		if !slices.Contains(rec.Ifindexes, ifindex) {
+			rec.Ifindexes = append(rec.Ifindexes, ifindex)
+		}
+		r.byIfindex[ifindex] = id
+	}
+}
+
 func (r *Reconciler) applyDetach(id string) {
 	r.mu.Lock()
 	rec, ok := r.byID[id]
-	if ok {
-		delete(r.byID, id)
-		if rec.Ifindex != 0 {
-			delete(r.byIfindex, rec.Ifindex)
-		}
-	}
+	delete(r.byID, id)
 	r.mu.Unlock()
-
-	if !ok || rec.Ifindex == 0 {
+	if !ok {
 		return
 	}
-	if err := r.bpf.Detach(rec.Ifindex); err != nil {
-		r.log.Error().Err(err).Str("container", id).Int("ifindex", rec.Ifindex).
+	for _, ifindex := range rec.Ifindexes {
+		r.detachIfindex(id, ifindex)
+	}
+}
+
+// detachIfindex removes the program and policy from one host-side veth. The
+// veth is often gone already (container died, network disconnected).
+func (r *Reconciler) detachIfindex(id string, ifindex int) {
+	r.mu.Lock()
+	if r.byIfindex[ifindex] == id {
+		delete(r.byIfindex, ifindex)
+	}
+	r.mu.Unlock()
+	if err := r.bpf.Detach(ifindex); err != nil {
+		r.log.Error().Err(err).Str("container", id).Int("ifindex", ifindex).
 			Msg("bpf detach failed")
 		return
 	}
 	if r.dnsCache != nil {
-		r.dnsCache.Forget(rec.Ifindex)
+		r.dnsCache.Forget(ifindex)
 	}
-	r.log.Info().Str("container", id).Int("ifindex", rec.Ifindex).Msg("detached")
+	r.log.Info().Str("container", id).Int("ifindex", ifindex).Msg("detached")
 }
 
 func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p types.Policy, status string) {
 	r.mu.Lock()
-	// Keep a previous attachment's ifindex so a later detach still clears it.
-	ifindex := 0
+	// Keep a previous attachment's ifindexes so a later detach still clears them.
+	var ifindexes []int
 	if old, ok := r.byID[c.ID]; ok {
-		ifindex = old.Ifindex
+		ifindexes = old.Ifindexes
 	}
 	r.byID[c.ID] = &types.Container{
 		ID:        c.ID,
@@ -436,11 +489,14 @@ func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p
 		HasPolicy: hasPolicy,
 		Policy:    p,
 		Origin:    origin,
-		Ifindex:   ifindex,
+		Ifindexes: ifindexes,
 		Status:    status,
 		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
+	}
+	if len(ifindexes) > 0 {
+		r.byID[c.ID].Ifindex = ifindexes[0]
 	}
 	r.mu.Unlock()
 }

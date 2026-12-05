@@ -45,7 +45,7 @@ type Container struct {
 
 // Event is a container lifecycle transition we care about.
 type Event struct {
-	Action string // start|unpause|die|destroy|update
+	Action string // start|unpause|die|destroy|update|network-connect|network-disconnect
 	ID     string
 	Name   string
 	Labels map[string]string
@@ -146,6 +146,9 @@ func (s *sdkClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
 	f.Add("event", "die")
 	f.Add("event", "destroy")
 	f.Add("event", "update")
+	f.Add("type", "network")
+	f.Add("event", "connect")
+	f.Add("event", "disconnect")
 
 	go func() {
 		defer close(out)
@@ -165,6 +168,12 @@ func (s *sdkClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
 					ID:     m.Actor.ID,
 					Name:   m.Actor.Attributes["name"],
 					Labels: m.Actor.Attributes,
+				}
+				if m.Type == events.NetworkEventType {
+					if m.Action != events.ActionConnect && m.Action != events.ActionDisconnect {
+						continue
+					}
+					ev = Event{Action: "network-" + string(m.Action), ID: m.Actor.Attributes["container"]}
 				}
 				select {
 				case out <- ev:
