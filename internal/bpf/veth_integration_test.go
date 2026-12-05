@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	hostIP = "10.200.0.1"
-	nsIP   = "10.200.0.2"
+	hostIP  = "10.200.0.1"
+	nsIP    = "10.200.0.2"
+	hostIP6 = "fd00:200::1"
+	nsIP6   = "fd00:200::2"
 )
 
 func run(t *testing.T, args ...string) {
@@ -41,8 +43,10 @@ func vethNetns(t *testing.T) (ns string, host *net.Interface) {
 	run(t, "ip", "link", "add", hostIf, "type", "veth", "peer", "name", nsIf, "netns", ns)
 	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", hostIf).Run() })
 	run(t, "ip", "addr", "add", hostIP+"/24", "dev", hostIf)
+	run(t, "ip", "addr", "add", hostIP6+"/64", "dev", hostIf, "nodad")
 	run(t, "ip", "link", "set", hostIf, "up")
 	run(t, "ip", "netns", "exec", ns, "ip", "addr", "add", nsIP+"/24", "dev", nsIf)
+	run(t, "ip", "netns", "exec", ns, "ip", "addr", "add", nsIP6+"/64", "dev", nsIf, "nodad")
 	run(t, "ip", "netns", "exec", ns, "ip", "link", "set", nsIf, "up")
 	run(t, "ip", "netns", "exec", ns, "ip", "link", "set", "lo", "up")
 	h, err := net.InterfaceByName(hostIf)
@@ -52,16 +56,16 @@ func vethNetns(t *testing.T) (ns string, host *net.Interface) {
 	return ns, h
 }
 
-// connects reports whether a TCP connect from inside ns to hostIP:port
-// completes. Every port used has a listener, so a failure means a drop.
-func connects(ns string, port int) bool {
-	script := fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", hostIP, port)
+// connects reports whether a TCP connect from inside ns to ip:port
+// completes. Every address used has a listener, so a failure means a drop.
+func connects(ns, ip string, port int) bool {
+	script := fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", ip, port)
 	return exec.Command("ip", "netns", "exec", ns, "timeout", "2", "bash", "-c", script).Run() == nil
 }
 
-func listen(t *testing.T, port int) {
+func listen(t *testing.T, ip string, port int) {
 	t.Helper()
-	l, err := net.Listen("tcp", fmt.Sprintf("%s:%d", hostIP, port))
+	l, err := net.Listen("tcp", net.JoinHostPort(ip, fmt.Sprint(port)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,19 +98,29 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 
 	ns, host := vethNetns(t)
-	listen(t, 8080)
-	listen(t, 9090)
+	for _, ip := range []string{hostIP, hostIP6} {
+		listen(t, ip, 8080)
+		listen(t, ip, 9090)
+	}
 
 	check := func(step string, want map[int]bool) {
 		t.Helper()
 		for port, ok := range want {
-			if got := connects(ns, port); got != ok {
+			if got := connects(ns, hostIP, port); got != ok {
 				t.Errorf("%s: connect to :%d = %v, want %v", step, port, got, ok)
 			}
 		}
 	}
+	// IPv4-only policies: IPv6 leaves only without a policy or when observing.
+	check6 := func(step string, want bool) {
+		t.Helper()
+		if got := connects(ns, hostIP6, 8080); got != want {
+			t.Errorf("%s: connect to [%s]:8080 = %v, want %v", step, hostIP6, got, want)
+		}
+	}
 
 	check("no policy", map[int]bool{8080: true, 9090: true})
+	check6("no policy", true)
 
 	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}}); err != nil {
 		t.Fatal(err)
@@ -115,11 +129,21 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	waitEvent(t, m, "port-blocked :9090", func(ev types.FlowEvent) bool {
 		return ev.DstPort == 9090 && ev.Reason == types.ReasonPortBlocked
 	})
+	check6("gen 1 (8080)", false)
+	waitEvent(t, m, "ipv6-blocked :8080", func(ev types.FlowEvent) bool {
+		return ev.DstPort == 8080 && ev.Reason == types.ReasonIPv6Blocked
+	})
 
 	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{9090}}); err != nil {
 		t.Fatal(err)
 	}
 	check("gen 2 (9090)", map[int]bool{8080: false, 9090: true})
+
+	if err := m.Attach(host.Index, types.Policy{Observe: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("observe", map[int]bool{8080: true, 9090: true})
+	check6("observe", true)
 
 	if err := m.Quarantine(host.Index); err != nil {
 		t.Fatal(err)
@@ -134,11 +158,16 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	waitEvent(t, m, "quarantined truncated frame", func(ev types.FlowEvent) bool {
 		return ev.DstIP != hostIP && ev.Reason == types.ReasonQuarantined
 	})
+	check6("quarantine", false)
+	waitEvent(t, m, "quarantined ipv6", func(ev types.FlowEvent) bool {
+		return ev.DstPort == 8080 && ev.Protocol == "tcp" && ev.Reason == types.ReasonQuarantined
+	})
 
 	if err := m.Detach(host.Index); err != nil {
 		t.Fatal(err)
 	}
 	check("detached", map[int]bool{8080: true, 9090: true})
+	check6("detached", true)
 }
 
 func waitEvent(t *testing.T, m *bpf.Manager, what string, match func(types.FlowEvent) bool) {

@@ -30,6 +30,7 @@ const (
 	ReasonPortAllowed      Reason = "port-allowed"
 	ReasonPortBlocked      Reason = "port-blocked"
 	ReasonQuarantined      Reason = "quarantined"
+	ReasonIPv6Blocked      Reason = "ipv6-blocked"
 )
 
 // Policy is the compiled allowlist for one container.

@@ -134,6 +134,10 @@ blocky is concerned.
 | absent                  | set             | **Port-only mode.** Port in list ⇒ allowed (any payload); not in list ⇒ dropped. No SNI parsing.                                 |
 | set                     | set             | Port allow-list gates first. On tcp/443, SNI must also match. Other allowed ports pass without L7 inspection.                    |
 
+Rules are IPv4-only. Except in observe-only mode, a container's IPv6 traffic
+(and anything else that is neither IPv4 nor ARP) is dropped; IPv6 TCP/UDP
+shows up with reason `ipv6-blocked`.
+
 For any container under one of the policy modes above, the tap emits one
 event per **new** outbound flow. Subsequent packets of an established flow
 are short-circuited by the connection-tracking map and don't re-emit.
@@ -185,7 +189,7 @@ are dropped, so the container's open connections are judged again; open tcp/443
 connections can't be re-checked mid-stream (no ClientHello) and are cut, and
 clients reconnect under the new policy. A container whose policy can't be
 applied (an invalid label with no valid policy from another source, or a
-failed BPF map write) is **quarantined**: all its IPv4 traffic is dropped with
+failed BPF map write) is **quarantined**: all its traffic but ARP is dropped with
 reason `quarantined` until the policy is fixed. A container with a policy that
 blocky can't attach to at all (no host-side veth, e.g. `--network host`) is
 **paused** (`docker pause`, status `paused:*`) instead of running unfiltered;
@@ -350,7 +354,7 @@ Out of scope today, possibly later:
 
 - BPF suffix matching (currently a no-op; planned rewrite using fnv1a
   hashes of dot-anchored tails to fit the verifier budget).
-- IPv6.
+- IPv6 rules (IPv6 is dropped under a policy today).
 - HTTP (port 80) Host-header inspection.
 - DNS proxy / IP learning for arbitrary FQDNs (Cilium-style).
 - Multi-host mode.
