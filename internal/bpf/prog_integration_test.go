@@ -1,0 +1,552 @@
+//go:build linux && integration
+
+package bpf
+
+import (
+	"encoding/binary"
+	"net"
+	"testing"
+	"time"
+
+	"blocky/internal/types"
+	"github.com/cilium/ebpf"
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/rs/zerolog"
+)
+
+// BPF_PROG_TEST_RUN runs a sched_cls program on the loopback device, so
+// skb->ifindex is 1 and policies are written for ifindex 1.
+const testIfindex = 1
+
+const (
+	actOK   = 0 // TC_ACT_OK
+	actShot = 2 // TC_ACT_SHOT
+)
+
+var (
+	ctrIP   = net.IPv4(10, 0, 0, 2)
+	resIP   = net.IPv4(10, 0, 0, 53)
+	peerIP  = net.IPv4(198, 51, 100, 7)
+	cidrIP  = net.IPv4(192, 0, 2, 7)
+	ctrIP6  = net.ParseIP("fd00::2")
+	peerIP6 = net.ParseIP("fd00::7")
+	ctrMAC  = net.HardwareAddr{2, 0, 0, 0, 0, 2}
+	peerMAC = net.HardwareAddr{2, 0, 0, 0, 0, 1}
+)
+
+type progKind int
+
+const (
+	egress progKind = iota
+	response
+)
+
+type wantEvent struct {
+	verdict types.Verdict
+	reason  types.Reason
+	name    string
+}
+
+type step struct {
+	name   string
+	prog   progKind
+	pkt    []byte
+	want   uint32
+	event  *wantEvent    // flow event from blocky_egress; nil: none
+	dns    []DNSResolved // dns_resolved events from blocky_response
+	policy *types.Policy // rewrite the policy (new gen) before this step
+}
+
+func allow(r types.Reason, name ...string) *wantEvent {
+	e := &wantEvent{verdict: types.VerdictAllow, reason: r}
+	if len(name) > 0 {
+		e.name = name[0]
+	}
+	return e
+}
+
+func drop(r types.Reason, name ...string) *wantEvent {
+	e := &wantEvent{verdict: types.VerdictDrop, reason: r}
+	if len(name) > 0 {
+		e.name = name[0]
+	}
+	return e
+}
+
+// frame prepends an Ethernet header to the serialized layers. gopacket's
+// Ethernet layer pads frames to 60 bytes; a veth doesn't, and the program
+// takes whatever follows the headers in skb->len for payload.
+func frame(t testing.TB, typ layers.EthernetType, ls ...gopacket.SerializableLayer) []byte {
+	t.Helper()
+	buf := gopacket.NewSerializeBuffer()
+	if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, ls...); err != nil {
+		t.Fatal(err)
+	}
+	b := append([]byte{}, peerMAC...)
+	b = append(b, ctrMAC...)
+	b = binary.BigEndian.AppendUint16(b, uint16(typ))
+	return append(b, buf.Bytes()...)
+}
+
+func ip4(src, dst net.IP, proto layers.IPProtocol) *layers.IPv4 {
+	return &layers.IPv4{Version: 4, IHL: 5, TTL: 64, Protocol: proto, SrcIP: src, DstIP: dst}
+}
+
+type tcpFlags struct{ syn, ack bool }
+
+var (
+	syn    = tcpFlags{syn: true}
+	synAck = tcpFlags{syn: true, ack: true}
+	ack    = tcpFlags{ack: true}
+)
+
+func tcp4(t testing.TB, src, dst net.IP, sport, dport uint16, f tcpFlags, payload []byte) []byte {
+	ip := ip4(src, dst, layers.IPProtocolTCP)
+	tc := &layers.TCP{SrcPort: layers.TCPPort(sport), DstPort: layers.TCPPort(dport), SYN: f.syn, ACK: f.ack, PSH: len(payload) > 0, Window: 64240}
+	_ = tc.SetNetworkLayerForChecksum(ip)
+	return frame(t, layers.EthernetTypeIPv4, ip, tc, gopacket.Payload(payload))
+}
+
+func udp4(t testing.TB, src, dst net.IP, sport, dport uint16, payload []byte) []byte {
+	ip := ip4(src, dst, layers.IPProtocolUDP)
+	u := &layers.UDP{SrcPort: layers.UDPPort(sport), DstPort: layers.UDPPort(dport)}
+	_ = u.SetNetworkLayerForChecksum(ip)
+	return frame(t, layers.EthernetTypeIPv4, ip, u, gopacket.Payload(payload))
+}
+
+func tcp6(t testing.TB, dport uint16) []byte {
+	ip := &layers.IPv6{Version: 6, HopLimit: 64, NextHeader: layers.IPProtocolTCP, SrcIP: ctrIP6, DstIP: peerIP6}
+	tc := &layers.TCP{SrcPort: 40000, DstPort: layers.TCPPort(dport), SYN: true, Window: 64240}
+	_ = tc.SetNetworkLayerForChecksum(ip)
+	return frame(t, layers.EthernetTypeIPv6, ip, tc)
+}
+
+func icmp6(t testing.TB) []byte {
+	ip := &layers.IPv6{Version: 6, HopLimit: 255, NextHeader: layers.IPProtocolICMPv6, SrcIP: ctrIP6, DstIP: peerIP6}
+	ic := &layers.ICMPv6{TypeCode: layers.CreateICMPv6TypeCode(layers.ICMPv6TypeEchoRequest, 0)}
+	_ = ic.SetNetworkLayerForChecksum(ip)
+	return frame(t, layers.EthernetTypeIPv6, ip, ic, gopacket.Payload([]byte{0, 1, 0, 1}))
+}
+
+func arp(t testing.TB) []byte {
+	a := &layers.ARP{
+		AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4,
+		HwAddressSize: 6, ProtAddressSize: 4, Operation: layers.ARPRequest,
+		SourceHwAddress: ctrMAC, SourceProtAddress: ctrIP.To4(),
+		DstHwAddress: make([]byte, 6), DstProtAddress: peerIP.To4(),
+	}
+	return frame(t, layers.EthernetTypeARP, a)
+}
+
+// badIHL is a TCP SYN whose IPv4 header claims fewer than 5 words.
+func badIHL(t testing.TB) []byte {
+	b := tcp4(t, ctrIP, peerIP, 40000, 443, syn, nil)
+	b[14] = 0x44
+	return b
+}
+
+// shortTCP is an IPv4 frame cut 8 bytes into its TCP header.
+// BPF_PROG_TEST_RUN refuses IPv4 frames without a whole IP header.
+func shortTCP(t testing.TB) []byte {
+	return tcp4(t, ctrIP, peerIP, 40000, 443, syn, nil)[:14+20+8]
+}
+
+// tlsExt is one ClientHello extension.
+type tlsExt struct {
+	typ  uint16
+	body []byte
+}
+
+func sniExt(name string) tlsExt {
+	b := binary.BigEndian.AppendUint16(nil, uint16(len(name)+3))
+	b = append(b, 0) // host_name
+	b = binary.BigEndian.AppendUint16(b, uint16(len(name)))
+	return tlsExt{0, append(b, name...)}
+}
+
+// keyShareExt is an X25519MLKEM768 key share (1216 bytes), as sent by
+// current browsers and Go/OpenSSL clients.
+func keyShareExt() tlsExt {
+	share := make([]byte, 1216)
+	b := binary.BigEndian.AppendUint16(nil, uint16(4+len(share)))
+	b = binary.BigEndian.AppendUint16(b, 0x11ec)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(share)))
+	return tlsExt{51, append(b, share...)}
+}
+
+func clientHello(exts ...tlsExt) []byte {
+	var ext []byte
+	for _, e := range exts {
+		ext = binary.BigEndian.AppendUint16(ext, e.typ)
+		ext = binary.BigEndian.AppendUint16(ext, uint16(len(e.body)))
+		ext = append(ext, e.body...)
+	}
+	hs := []byte{3, 3}                      // client_version
+	hs = append(hs, make([]byte, 32)...)    // random
+	hs = append(hs, 32)                     // session id
+	hs = append(hs, make([]byte, 32)...)    //
+	hs = append(hs, 0, 4, 0x13, 1, 0x13, 2) // cipher suites
+	hs = append(hs, 1, 0)                   // compression: null
+	hs = binary.BigEndian.AppendUint16(hs, uint16(len(ext)))
+	hs = append(hs, ext...)
+
+	msg := []byte{1, byte(len(hs) >> 16), byte(len(hs) >> 8), byte(len(hs))}
+	msg = append(msg, hs...)
+	rec := []byte{0x16, 3, 1}
+	rec = binary.BigEndian.AppendUint16(rec, uint16(len(msg)))
+	return append(rec, msg...)
+}
+
+func dnsName(name string) []byte {
+	var b []byte
+	for len(name) > 0 {
+		l := name
+		if i := indexByte(name, '.'); i >= 0 {
+			l, name = name[:i], name[i+1:]
+		} else {
+			name = ""
+		}
+		b = append(b, byte(len(l)))
+		b = append(b, l...)
+	}
+	return append(b, 0)
+}
+
+func indexByte(s string, c byte) int {
+	for i := range len(s) {
+		if s[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func dnsQuery(name string) []byte {
+	b := []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	b = append(b, dnsName(name)...)
+	return append(b, 0, 1, 0, 1)
+}
+
+// dnsResponse answers name with A records. compress writes each answer's
+// NAME as a pointer to the question; otherwise it is written out, as
+// CoreDNS and other miekg/dns servers do.
+func dnsResponse(name string, compress bool, ips ...net.IP) []byte {
+	b := []byte{0x12, 0x34, 0x81, 0x80, 0, 1, 0, byte(len(ips)), 0, 0, 0, 0}
+	b = append(b, dnsName(name)...)
+	b = append(b, 0, 1, 0, 1)
+	for _, ip := range ips {
+		if compress {
+			b = append(b, 0xc0, 12)
+		} else {
+			b = append(b, dnsName(name)...)
+		}
+		b = append(b, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+		b = append(b, ip.To4()...)
+	}
+	return b
+}
+
+func loadManager(t *testing.T) *Manager {
+	t.Helper()
+	m, err := New(zerolog.Nop(), Options{})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}
+
+func (m *Manager) testRun(t *testing.T, k progKind, pkt []byte) uint32 {
+	t.Helper()
+	prog := m.objs.BlockyEgress
+	if k == response {
+		prog = m.objs.BlockyResponse
+	}
+	ret, err := prog.Run(&ebpf.RunOptions{Data: pkt})
+	if err != nil {
+		t.Fatalf("test run: %v", err)
+	}
+	return ret
+}
+
+func drainEvents(m *Manager) {
+	for {
+		select {
+		case <-m.Events():
+		case <-m.ResolvedNames():
+		case <-time.After(50 * time.Millisecond):
+			return
+		}
+	}
+}
+
+func checkEvent(t *testing.T, m *Manager, want *wantEvent) {
+	t.Helper()
+	if want == nil {
+		select {
+		case ev := <-m.Events():
+			t.Errorf("unexpected event %s/%s %q", ev.Verdict, ev.Reason, ev.Name)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return
+	}
+	select {
+	case ev := <-m.Events():
+		if ev.Verdict != want.verdict || ev.Reason != want.reason || ev.Name != want.name {
+			t.Errorf("event = %s/%s %q, want %s/%s %q", ev.Verdict, ev.Reason, ev.Name, want.verdict, want.reason, want.name)
+		}
+		if ev.Ifindex != testIfindex {
+			t.Errorf("event ifindex = %d, want %d", ev.Ifindex, testIfindex)
+		}
+	case <-time.After(2 * time.Second):
+		t.Errorf("no event, want %s/%s %q", want.verdict, want.reason, want.name)
+	}
+}
+
+func checkResolved(t *testing.T, m *Manager, want []DNSResolved) {
+	t.Helper()
+	for _, w := range want {
+		select {
+		case got := <-m.ResolvedNames():
+			if got != w {
+				t.Errorf("dns_resolved = %+v, want %+v", got, w)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("no dns_resolved event, want %+v", w)
+		}
+	}
+	select {
+	case got := <-m.ResolvedNames():
+		t.Errorf("unexpected dns_resolved event %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestProgRun(t *testing.T) {
+	m := loadManager(t)
+
+	names := types.Policy{Exact: []string{"allowed.test"}, Resolvers: []string{resIP.String()}}
+	ports := types.Policy{Ports: []uint16{80, 443}, Exact: []string{"allowed.test"}}
+	portsOnly := types.Policy{Ports: []uint16{80}}
+	cidrs := types.Policy{Ports: []uint16{443}, Exact: []string{"allowed.test"}, CIDRs: []string{"192.0.2.0/24", "203.0.113.9/32"}}
+	cidrOnly := types.Policy{CIDRs: []string{"192.0.2.0/24"}, Resolvers: []string{resIP.String()}}
+	observe := types.Policy{Observe: true}
+	observeNames := types.Policy{Observe: true, Exact: []string{"allowed.test"}, Resolvers: []string{resIP.String()}}
+	inbound := types.Policy{Exact: []string{"allowed.test"}, Resolvers: []string{resIP.String()}, Inbound: []string{"8080/tcp", "5353/udp"}}
+
+	hello := func(name string) []byte { return clientHello(sniExt(name)) }
+
+	tests := []struct {
+		name       string
+		policy     types.Policy
+		quarantine bool
+		steps      []step
+	}{
+		{
+			name:   "port allowlist",
+			policy: portsOnly,
+			steps: []step{
+				{name: "tcp/80 syn", pkt: tcp4(t, ctrIP, peerIP, 41000, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "tcp/80 data via ct", pkt: tcp4(t, ctrIP, peerIP, 41000, 80, ack, []byte("GET /")), want: actOK},
+				{name: "tcp/22", pkt: tcp4(t, ctrIP, peerIP, 41001, 22, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "tcp/22 retransmit via ct", pkt: tcp4(t, ctrIP, peerIP, 41001, 22, ack, nil), want: actShot},
+				{name: "udp/123", pkt: udp4(t, ctrIP, peerIP, 41002, 123, []byte{0x1b}), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "dns not listed", pkt: udp4(t, ctrIP, resIP, 41003, 53, dnsQuery("allowed.test")), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "tcp/443 without names", pkt: tcp4(t, ctrIP, peerIP, 41004, 443, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+			},
+		},
+		{
+			name:   "sni with a port list",
+			policy: ports,
+			steps: []step{
+				{name: "syn passes pending", pkt: tcp4(t, ctrIP, peerIP, 42000, 443, syn, nil), want: actOK},
+				{name: "allowed sni", pkt: tcp4(t, ctrIP, peerIP, 42000, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "rest of the flow via ct", pkt: tcp4(t, ctrIP, peerIP, 42000, 443, ack, []byte{0x17, 3, 3, 0, 1, 0}), want: actOK},
+				{name: "sni is lowercased", pkt: tcp4(t, ctrIP, peerIP, 42001, 443, ack, hello("Allowed.TEST")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "blocked sni", pkt: tcp4(t, ctrIP, peerIP, 42002, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "blocked.test")},
+				{name: "subdomain of an exact name", pkt: tcp4(t, ctrIP, peerIP, 42003, 443, ack, hello("www.allowed.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "www.allowed.test")},
+				{name: "not tls", pkt: tcp4(t, ctrIP, peerIP, 42004, 443, ack, []byte("GET / HTTP/1.1\r\n\r\n")), want: actShot, event: drop(types.ReasonTLSParseFailed)},
+				{name: "no sni extension", pkt: tcp4(t, ctrIP, peerIP, 42005, 443, ack, clientHello(tlsExt{10, []byte{0, 2, 0, 29}})), want: actShot, event: drop(types.ReasonTLSParseFailed)},
+				{name: "sni after a post-quantum key share", pkt: tcp4(t, ctrIP, peerIP, 42006, 443, ack, clientHello(keyShareExt(), sniExt("allowed.test"))), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 42007, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "syn re-judged after deny", pkt: tcp4(t, ctrIP, peerIP, 42002, 443, syn, nil), want: actOK},
+			},
+		},
+		{
+			name:   "legacy mode: names, dns to resolvers only",
+			policy: names,
+			steps: []step{
+				{name: "query to resolver", pkt: udp4(t, ctrIP, resIP, 43000, 53, dnsQuery("Allowed.Test")), want: actOK, event: allow(types.ReasonDNSExempt, "allowed.test")},
+				{name: "same tuple, another query", pkt: udp4(t, ctrIP, resIP, 43000, 53, dnsQuery("other.test")), want: actOK, event: allow(types.ReasonDNSExempt, "other.test")},
+				{name: "query to another server", pkt: udp4(t, ctrIP, peerIP, 43001, 53, dnsQuery("allowed.test")), want: actShot, event: drop(types.ReasonDNSBlocked)},
+				{name: "tcp/53 to resolver", pkt: tcp4(t, ctrIP, resIP, 43002, 53, syn, nil), want: actOK, event: allow(types.ReasonDNSExempt)},
+				{name: "tcp/53 to another server", pkt: tcp4(t, ctrIP, peerIP, 43003, 53, syn, nil), want: actShot, event: drop(types.ReasonDNSBlocked)},
+				{name: "allowed sni", pkt: tcp4(t, ctrIP, peerIP, 43004, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "blocked sni", pkt: tcp4(t, ctrIP, peerIP, 43005, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "blocked.test")},
+				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 43006, 80, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "udp/443", pkt: udp4(t, ctrIP, peerIP, 43007, 443, []byte{0}), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+			},
+		},
+		{
+			name:   "cidr lpm with a port list",
+			policy: cidrs,
+			steps: []step{
+				{name: "in range, any port", pkt: tcp4(t, ctrIP, cidrIP, 44000, 5432, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "in range, ct", pkt: tcp4(t, ctrIP, cidrIP, 44000, 5432, ack, []byte("x")), want: actOK},
+				{name: "in range, udp", pkt: udp4(t, ctrIP, net.IPv4(192, 0, 2, 255), 44001, 9999, []byte{0}), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "in range, tls without sni check", pkt: tcp4(t, ctrIP, cidrIP, 44002, 443, ack, hello("blocked.test")), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "/32", pkt: tcp4(t, ctrIP, net.IPv4(203, 0, 113, 9), 44003, 22, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "next to /32", pkt: tcp4(t, ctrIP, net.IPv4(203, 0, 113, 10), 44004, 22, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "out of range", pkt: tcp4(t, ctrIP, net.IPv4(192, 0, 3, 1), 44005, 5432, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "dns into range is parsed", pkt: udp4(t, ctrIP, net.IPv4(192, 0, 2, 53), 44006, 53, dnsQuery("allowed.test")), want: actOK, event: allow(types.ReasonDNSExempt, "allowed.test")},
+			},
+		},
+		{
+			name:   "cidr only: https is not exempt",
+			policy: cidrOnly,
+			steps: []step{
+				{name: "in range", pkt: tcp4(t, ctrIP, cidrIP, 45000, 443, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "https elsewhere", pkt: tcp4(t, ctrIP, peerIP, 45001, 443, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "dns to resolver", pkt: udp4(t, ctrIP, resIP, 45002, 53, dnsQuery("a.test")), want: actOK, event: allow(types.ReasonDNSExempt, "a.test")},
+			},
+		},
+		{
+			name:   "ipv6 and other non-ipv4 frames",
+			policy: names,
+			steps: []step{
+				{name: "ipv6 tcp", pkt: tcp6(t, 443), want: actShot, event: drop(types.ReasonIPv6Blocked)},
+				{name: "icmpv6 dropped silently", pkt: icmp6(t), want: actShot},
+				{name: "arp passes", pkt: arp(t), want: actOK},
+			},
+		},
+		{
+			name:       "quarantine",
+			quarantine: true,
+			steps: []step{
+				{name: "tcp", pkt: tcp4(t, ctrIP, peerIP, 46000, 443, syn, nil), want: actShot, event: drop(types.ReasonQuarantined)},
+				{name: "dns to anyone", pkt: udp4(t, ctrIP, resIP, 46001, 53, dnsQuery("a.test")), want: actShot, event: drop(types.ReasonQuarantined)},
+				{name: "ihl below 5", pkt: badIHL(t), want: actShot, event: drop(types.ReasonQuarantined)},
+				{name: "short tcp header", pkt: shortTCP(t), want: actShot, event: drop(types.ReasonQuarantined)},
+				{name: "ipv6", pkt: tcp6(t, 80), want: actShot, event: drop(types.ReasonQuarantined)},
+				{name: "arp", pkt: arp(t), want: actOK},
+			},
+		},
+		{
+			name:   "malformed headers outside quarantine pass to the stack",
+			policy: names,
+			steps: []step{
+				{name: "ihl below 5", pkt: badIHL(t), want: actOK},
+				{name: "short tcp header", pkt: shortTCP(t), want: actOK},
+			},
+		},
+		{
+			name:   "observe only",
+			policy: observe,
+			steps: []step{
+				{name: "tcp/22", pkt: tcp4(t, ctrIP, peerIP, 47000, 22, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "dns anywhere", pkt: udp4(t, ctrIP, peerIP, 47001, 53, dnsQuery("a.test")), want: actOK, event: allow(types.ReasonDNSExempt, "a.test")},
+				{name: "tls sni is reported", pkt: tcp4(t, ctrIP, peerIP, 47002, 443, ack, hello("any.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "any.test")},
+				{name: "not tls on 443", pkt: tcp4(t, ctrIP, peerIP, 47003, 443, ack, []byte("hello")), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "ipv6 passes", pkt: tcp6(t, 443), want: actOK},
+			},
+		},
+		{
+			name:   "observe with names",
+			policy: observeNames,
+			steps: []step{
+				{name: "unlisted sni still passes", pkt: tcp4(t, ctrIP, peerIP, 48000, 443, ack, hello("blocked.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "blocked.test")},
+				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 48001, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+			},
+		},
+		{
+			name:   "inbound flows to exposed ports",
+			policy: inbound,
+			steps: []step{
+				{name: "inbound syn to 8080", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50000, 8080, syn, nil), want: actOK},
+				{name: "reply passes via ct", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, synAck, nil), want: actOK},
+				{name: "reply data", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, ack, []byte("HTTP/1.1 200 OK")), want: actOK},
+				{name: "own syn on that tuple is judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "inbound syn to 9090", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50001, 9090, syn, nil), want: actOK},
+				{name: "unexposed port reply", pkt: tcp4(t, ctrIP, peerIP, 9090, 50001, synAck, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "inbound ack does not plant", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50002, 8080, ack, nil), want: actOK},
+				{name: "so its reply is judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 50002, ack, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "inbound udp to 5353", prog: response, pkt: udp4(t, peerIP, ctrIP, 50003, 5353, []byte{0}), want: actOK},
+				{name: "udp reply", pkt: udp4(t, ctrIP, peerIP, 5353, 50003, []byte{0}), want: actOK},
+				{name: "inbound udp to 5354", prog: response, pkt: udp4(t, peerIP, ctrIP, 50004, 5354, []byte{0}), want: actOK},
+				{name: "unexposed udp reply", pkt: udp4(t, ctrIP, peerIP, 5354, 50004, []byte{0}), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+			},
+		},
+		{
+			name:   "outbound flow is not taken for inbound",
+			policy: inbound,
+			steps: []step{
+				{name: "own syn to 443", pkt: tcp4(t, ctrIP, peerIP, 8080, 443, syn, nil), want: actOK},
+				{name: "simultaneous-open syn back", prog: response, pkt: tcp4(t, peerIP, ctrIP, 443, 8080, syn, nil), want: actOK},
+				{name: "blocked hello still judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "blocked.test")},
+			},
+		},
+		{
+			name:   "dns answers feed the ip to name cache",
+			policy: names,
+			steps: []step{
+				{name: "compressed", prog: response, pkt: udp4(t, resIP, ctrIP, 53, 43000, dnsResponse("Allowed.Test", true, net.IPv4(192, 0, 2, 1), net.IPv4(192, 0, 2, 2))), want: actOK,
+					dns: []DNSResolved{{Ifindex: testIfindex, IP: "192.0.2.1", Name: "allowed.test"}, {Ifindex: testIfindex, IP: "192.0.2.2", Name: "allowed.test"}}},
+				{name: "uncompressed (coredns)", prog: response, pkt: udp4(t, resIP, ctrIP, 53, 43000, dnsResponse("cdn.allowed.test", false, net.IPv4(192, 0, 2, 3))), want: actOK,
+					dns: []DNSResolved{{Ifindex: testIfindex, IP: "192.0.2.3", Name: "cdn.allowed.test"}}},
+				{name: "query, not an answer", prog: response, pkt: udp4(t, resIP, ctrIP, 53, 43000, dnsQuery("allowed.test")), want: actOK},
+				{name: "a response never drops", prog: response, pkt: udp4(t, peerIP, ctrIP, 53, 43000, []byte{1, 2, 3}), want: actOK},
+			},
+		},
+		{
+			name:   "policy swap moves to a new gen",
+			policy: portsOnly,
+			steps: []step{
+				{name: "tcp/80 allowed", pkt: tcp4(t, ctrIP, peerIP, 51000, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "established", pkt: tcp4(t, ctrIP, peerIP, 51000, 80, ack, []byte("x")), want: actOK},
+				{name: "after swap the ct entry misses", policy: &types.Policy{Ports: []uint16{8080}}, pkt: tcp4(t, ctrIP, peerIP, 51000, 80, ack, []byte("x")), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "new policy applies", pkt: tcp4(t, ctrIP, peerIP, 51001, 8080, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "swap back, fresh verdict", policy: &portsOnly, pkt: tcp4(t, ctrIP, peerIP, 51000, 80, ack, []byte("x")), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "same policy keeps the gen", policy: &portsOnly, pkt: tcp4(t, ctrIP, peerIP, 51000, 80, ack, []byte("y")), want: actOK},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := m.policies.write(testIfindex, tt.policy, tt.quarantine); err != nil {
+				t.Fatalf("write policy: %v", err)
+			}
+			drainEvents(m)
+			for _, s := range tt.steps {
+				if s.policy != nil {
+					if err := m.policies.write(testIfindex, *s.policy, false); err != nil {
+						t.Fatalf("%s: write policy: %v", s.name, err)
+					}
+				}
+				if got := m.testRun(t, s.prog, s.pkt); got != s.want {
+					t.Errorf("%s: verdict = %d, want %d", s.name, got, s.want)
+				}
+				t.Run(s.name, func(t *testing.T) {
+					if s.prog == egress {
+						checkEvent(t, m, s.event)
+					}
+					checkResolved(t, m, s.dns)
+				})
+			}
+		})
+	}
+
+	t.Run("no policy passes everything", func(t *testing.T) {
+		if err := m.policies.clear(testIfindex); err != nil {
+			t.Fatal(err)
+		}
+		drainEvents(m)
+		for _, pkt := range [][]byte{tcp4(t, ctrIP, peerIP, 52000, 22, syn, nil), tcp6(t, 443), badIHL(t)} {
+			if got := m.testRun(t, egress, pkt); got != actOK {
+				t.Errorf("verdict = %d, want %d", got, actOK)
+			}
+		}
+		checkEvent(t, m, nil)
+	})
+}

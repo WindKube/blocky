@@ -10,6 +10,7 @@ require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/gin-gonic/gin v1.12.0
+	github.com/gopacket/gopacket v1.8.1
 	github.com/gorilla/websocket v1.5.3
 	github.com/moby/moby/api v1.57.0
 	github.com/mxschmitt/playwright-go v0.6401.0
