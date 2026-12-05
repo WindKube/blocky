@@ -3,7 +3,7 @@
 ## Build and generated code
 
 - `*_templ.go` files are committed. The templ CLI is pinned as a `tool` in go.mod (`go tool templ`), so a Dependabot bump of `github.com/a-h/templ` needs `task gen:templ` in the same PR; stale output stops compiling (e.g. `undefined: templ.JoinURLErrs`). CI job `generated code` catches this.
-- Dependabot patch/minor PRs auto-merge without waiting for CI (owner decision). Breakage from a bump shows up on the next CI run on main.
+- Dependabot patch/minor PRs are queued with `gh pr merge --auto --squash`, so they merge only once required CI passes (needs repo setting `allow_auto_merge`).
 - bpf2go output (`internal/bpf/blockybpf_*_bpfel.{go,o}`) is gitignored: run `go generate ./...` before `go build`, `go vet` or golangci-lint, or `internal/bpf` fails to type-check.
 - No clang locally? For type-checking only, a gitignored `internal/bpf/blockybpf_<arch>_bpfel.go` stub declaring `blockyBPFObjects`, `loadBlockyBPFObjects` and the four `blockyBPF*T` key/value structs is enough for `go build`/`go vet`/unit tests. Never commit it.
 - `blocky.c` needs clang >= 18. Debian bookworm's clang-14 fails (the Dockerfile pulls clang-18 from apt.llvm.org); Ubuntu 24.04's default apt `clang` is 18 and works.
@@ -18,6 +18,7 @@
 
 - Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
+- Branch ruleset `main: required CI` requires `build and unit tests`, `golangci-lint`, `generated code`, `container build amd64`, `container build arm64`, `actionlint` and `bpf load and policy swap` (GitHub Actions app only). No reviews, no up-to-date requirement, so stacked PRs merge one by one; repo admins bypass it. Renaming one of these jobs blocks every PR until the ruleset is updated.
 - CI job `bpf load and policy swap` is the only place the program goes through the verifier: `go test -c -tags integration` as the user, then `sudo ./bpf.test` (a `go test` under sudo loses the setup-go PATH). It attaches to a veth in a throwaway netns; ports used there need a listener, so a failed connect means a drop.
 
 ## Releases
