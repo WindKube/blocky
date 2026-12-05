@@ -12,6 +12,8 @@
  * libbpf/vmlinux.h under include/x86/ and include/aarch64/.
  */
 
+#pragma clang system_header
+
 #if defined(__TARGET_ARCH_x86)
 #include "vmlinux_amd64.h"
 #elif defined(__TARGET_ARCH_arm64)

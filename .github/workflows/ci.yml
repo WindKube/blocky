@@ -79,6 +79,32 @@ jobs:
           skip-cache: true
           args: --build-tags=e2e
 
+  bpf-lint:
+    name: bpf clang-format and clang-tidy
+    # Pinned image: its apt clang-format-18/clang-tidy-18 decide the formatting.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-18 clang-tidy-18 libbpf-dev
+
+      - name: clang-format
+        run: clang-format-18 --dry-run --Werror internal/bpf/blocky.c internal/bpf/headers/vmlinux.h
+
+      - name: clang-tidy
+        run: |
+          clang-tidy-18 internal/bpf/blocky.c
+          clang-tidy-18 --extra-arg=-U__TARGET_ARCH_x86 --extra-arg=-D__TARGET_ARCH_arm64 internal/bpf/blocky.c
+
   test:
     name: build and unit tests
     runs-on: ubuntu-latest
