@@ -1,0 +1,3 @@
+kernel = "ghcr.io/cilium/ci-kernels:stable"
+memory = "size=512M"
+smp = "cpus=2"

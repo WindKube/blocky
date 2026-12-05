@@ -157,6 +157,45 @@ jobs:
             exit 1
           fi
 
+  kernels:
+    name: bpf on linux ${{ matrix.kernel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "0" # vimto runs only static binaries in the VM
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["6.6", "6.12", "6.18", "stable"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install BPF toolchain, qemu and vimto
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev qemu-system-x86
+          sudo chmod 0666 /dev/kvm
+          go install lmb.io/vimto@v0.4.0
+
+      - name: Compile the eBPF program
+        run: go generate ./...
+
+      # cilium/ci-kernels images have no veth, so the veth tests stay in the
+      # "bpf load and policy swap" job on the runner's kernel.
+      - name: Test-run and load tests in a VM
+        run: vimto -sudo -kernel ":${{ matrix.kernel }}" -- go test -tags integration -count=1 -v -run 'TestProgRun|TestLoadAndDetach' ./internal/bpf
+
   test:
     name: build and unit tests
     runs-on: ubuntu-latest

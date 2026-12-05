@@ -46,7 +46,7 @@ Typical use cases:
 - **TLS SNI allow-listing** on tcp/443 without TLS termination.
 - **L4 port allow-listing** for everything else.
 - **Observe-only mode** for discovery before lockdown.
-- **In-kernel enforcement** via TCX (Linux ≥ 6.6) or classic TC (≥ 5.10), CO-RE compiled.
+- **In-kernel enforcement** via TCX (Linux ≥ 6.6), CO-RE compiled.
 - **Live dashboard and WebSocket tap** of every new outbound flow, per container.
 - **DNS-aware events** — SNI and DNS QNAME share a single event stream.
 - **Connection map** — per container, the domains, IPs, resolvers and other containers it reached, on which ports, allowed or dropped.
@@ -60,8 +60,7 @@ Blocky watches the Docker event stream. For each container labelled
 
 1. The reconciler resolves the host-side end of each of the container's veth
    pairs (one per network, also after `docker network connect`).
-2. A CO-RE eBPF program is attached on the egress hook (TCX where available,
-   classic TC otherwise).
+2. A CO-RE eBPF program is attached to the veth with TCX.
 3. The program parses the TLS ClientHello on tcp/443 to extract SNI, falls
    back to the port allow-list for other traffic, and consults a
    connection-tracking map so only the first packet of each flow incurs full
@@ -71,7 +70,7 @@ Blocky watches the Docker event stream. For each container labelled
 
 ## Requirements
 
-- Linux kernel ≥ 6.6 (TCX) or ≥ 5.10 (classic TC fallback).
+- Linux kernel ≥ 6.6 (TCX links; the program also needs `bpf_loop`, 5.17). CI runs the BPF tests on 6.6, 6.12, 6.18 and the latest stable kernel.
 - BTF available at `/sys/kernel/btf/vmlinux` at runtime (CO-RE relocations).
 - Build toolchain: `clang`, `libbpf-dev` — installed by `task install:prereqs`.
   `vmlinux.h` is vendored per-arch under `internal/bpf/headers/`, refreshed
