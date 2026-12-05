@@ -1,0 +1,5 @@
+--target=bpf
+-D__TARGET_ARCH_x86
+-O2
+-Wall
+-Wextra

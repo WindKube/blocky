@@ -27,26 +27,28 @@
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 
+#define __unused __attribute__((unused))
+
 #define TC_ACT_OK   0
 #define TC_ACT_SHOT 2
 
-#define MODE_PASS 0
-#define MODE_DENY 1
-#define MODE_QUARANTINE 2   /* policy could not be applied: drop all but ARP */
+#define MODE_PASS       0
+#define MODE_DENY       1
+#define MODE_QUARANTINE 2 /* policy could not be applied: drop all but ARP */
 
-#define MAX_RULES        8
-#define MAX_PORTS        16
-#define MAX_RESOLVERS    8
-#define MAX_INBOUND      64
-#define MAX_CIDRS        64
+#define MAX_RULES     8
+#define MAX_PORTS     16
+#define MAX_RESOLVERS 8
+#define MAX_INBOUND   64
+#define MAX_CIDRS     64
 /* Practical hostname cap. RFC permits 253; we limit to 31 so the loops fit
  * the BPF verifier's 1M-insn budget. Real SNIs (e.g. www.googleapis.com) are
  * comfortably under this. */
-#define MAX_NAME_LEN     31
-#define NAME_BUF_LEN     32   /* pow-2 for verifier-friendly masking */
-#define NAME_BUF_MASK    (NAME_BUF_LEN - 1)
-#define MAX_TLS_EXTS     20
-#define MAX_SNI_PROBE    32
+#define MAX_NAME_LEN  31
+#define NAME_BUF_LEN  32 /* pow-2 for verifier-friendly masking */
+#define NAME_BUF_MASK (NAME_BUF_LEN - 1)
+#define MAX_TLS_EXTS  20
+#define MAX_SNI_PROBE 32
 
 #define VERDICT_PENDING 0
 #define VERDICT_ALLOW   1
@@ -73,8 +75,8 @@ struct policy_meta_t {
     __u8 mode;
     __u8 n_exact;
     __u8 n_suffix;
-    __u8 n_ports;   /* 0 = legacy mode (DNS+443 hardcoded); >0 = port allowlist */
-    __u8 observe;   /* 1 = observe-only: emit but never drop */
+    __u8 n_ports; /* 0 = legacy mode (DNS+443 hardcoded); >0 = port allowlist */
+    __u8 observe; /* 1 = observe-only: emit but never drop */
     __u8 n_cidrs;
     __u8 _pad[2];
     __u32 gen;
@@ -94,27 +96,27 @@ struct resolver_key_t {
 struct inbound_key_t {
     __u32 gen;
     __u16 port;
-    __u8  proto;
-    __u8  _pad;
+    __u8 proto;
+    __u8 _pad;
 };
 
 /* LPM key: prefixlen counts gen (always all 32 bits) plus the CIDR's bits. */
 struct cidr_key_t {
     __u32 prefixlen;
     __u32 gen;
-    __u32 ip;   /* network byte order, as iphdr->daddr */
+    __u32 ip; /* network byte order, as iphdr->daddr */
 };
 
 struct rule_key_t {
     __u32 gen;
-    __u8  idx;
-    __u8  _pad[3];
+    __u8 idx;
+    __u8 _pad[3];
 };
 
 struct rule_val_t {
     __u16 len;
-    __u8  _pad[2];
-    char  name[NAME_BUF_LEN];
+    __u8 _pad[2];
+    char name[NAME_BUF_LEN];
 };
 
 struct ct_key_t {
@@ -124,13 +126,13 @@ struct ct_key_t {
     __u32 dip;
     __u16 sport;
     __u16 dport;
-    __u8  proto;
-    __u8  _pad[3];
+    __u8 proto;
+    __u8 _pad[3];
 };
 
 struct ct_val_t {
-    __u8  verdict;
-    __u8  _pad[3];
+    __u8 verdict;
+    __u8 _pad[3];
 };
 
 struct flow_event_t {
@@ -140,11 +142,11 @@ struct flow_event_t {
     __u32 dip;
     __u16 sport;
     __u16 dport;
-    __u8  proto;
-    __u8  verdict;
-    __u8  reason;
-    __u8  sni_len;
-    char  sni[MAX_SNI_PROBE];
+    __u8 proto;
+    __u8 verdict;
+    __u8 reason;
+    __u8 sni_len;
+    char sni[MAX_SNI_PROBE];
 };
 
 /* One A-record observation. Userspace inserts {ifindex, ip} -> name into its
@@ -153,10 +155,10 @@ struct flow_event_t {
 struct dns_resolved_event_t {
     __u64 ts_ns;
     __u32 ifindex;
-    __u32 ip;             /* network byte order, raw from the A-record RDATA */
-    __u8  name_len;
-    __u8  _pad[3];
-    char  name[NAME_BUF_LEN];
+    __u32 ip; /* network byte order, raw from the A-record RDATA */
+    __u8 name_len;
+    __u8 _pad[3];
+    char name[NAME_BUF_LEN];
 };
 
 struct {
@@ -225,7 +227,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __type(key, struct ct_key_t);
     __type(value, struct ct_val_t);
-    __uint(max_entries, 16384);   /* default; New() sets BLOCKY_CT_MAP_SIZE */
+    __uint(max_entries, 16384); /* default; New() sets BLOCKY_CT_MAP_SIZE */
 } ct SEC(".maps");
 
 struct {
@@ -238,24 +240,23 @@ struct {
     __uint(max_entries, 256 * 1024);
 } dns_resolved SEC(".maps");
 
-static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip,
-                                 __u16 sport, __u16 dport, __u8 proto,
-                                 __u8 verdict, __u8 reason,
-                                 const char *sni, __u8 sni_len)
+static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip, __u16 sport, __u16 dport,
+                                 __u8 proto, __u8 verdict, __u8 reason, const char *sni,
+                                 __u8 sni_len)
 {
     struct flow_event_t *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
     if (!e) {
         return;
     }
-    e->ts_ns   = bpf_ktime_get_ns();
+    e->ts_ns = bpf_ktime_get_ns();
     e->ifindex = ifindex;
-    e->sip     = sip;
-    e->dip     = dip;
-    e->sport   = sport;
-    e->dport   = dport;
-    e->proto   = proto;
+    e->sip = sip;
+    e->dip = dip;
+    e->sport = sport;
+    e->dport = dport;
+    e->proto = proto;
     e->verdict = verdict;
-    e->reason  = reason;
+    e->reason = reason;
     e->sni_len = sni_len;
     /* Constant-size copy keeps the verifier insn count flat. All callers pass
      * either NULL (no name) or a NAME_BUF_LEN-sized stack buffer, which is the
@@ -277,20 +278,20 @@ static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip,
 #define MAX_EXT_TOTAL_LEN  2048
 #define MAX_EXT_BODY_LEN   1024
 
-#define DNS_HEADER_LEN     12
-#define DNS_LABEL_MAX      31
-#define DNS_SCAN_LEN       64   /* pow-2; one-shot helper-call sized buffer */
-#define DNS_SCAN_MASK      (DNS_SCAN_LEN - 1)
+#define DNS_HEADER_LEN 12
+#define DNS_LABEL_MAX  31
+#define DNS_SCAN_LEN   64 /* pow-2; one-shot helper-call sized buffer */
+#define DNS_SCAN_MASK  (DNS_SCAN_LEN - 1)
 
 /* Context for the bpf_loop-driven QNAME walker. Lives on the BPF stack so the
  * callback body is verified once instead of unrolled. */
 struct dns_parse_ctx_t {
-    __u8  buf[DNS_SCAN_LEN];      /* 64-byte snapshot of the DNS payload */
-    char  out[NAME_BUF_LEN];      /* dotted, lowercased output */
-    __u32 pos;                    /* read cursor inside buf */
-    __u32 written;                /* write cursor inside out */
-    __u8  label_left;             /* bytes still to copy from the current label */
-    __u8  done;                   /* sticky stop flag (also signals error) */
+    __u8 buf[DNS_SCAN_LEN]; /* 64-byte snapshot of the DNS payload */
+    char out[NAME_BUF_LEN]; /* dotted, lowercased output */
+    __u32 pos;              /* read cursor inside buf */
+    __u32 written;          /* write cursor inside out */
+    __u8 label_left;        /* bytes still to copy from the current label */
+    __u8 done;              /* sticky stop flag (also signals error) */
 };
 
 /* Walker state lives in a per-CPU map, not on the stack: the verifier treats
@@ -306,21 +307,33 @@ struct {
 /* One byte per call: a length byte opens a label, then each label byte is
  * copied on its own call. No inner loop, so the verifier checks the callback
  * once instead of exploring every label length. */
-static long dns_label_cb(__u32 index, void *unused)
+static long dns_label_cb(__u32 index __unused, void *arg __unused)
 {
     __u32 zero = 0;
     struct dns_parse_ctx_t *ctx = bpf_map_lookup_elem(&dns_query_scratch, &zero);
     if (!ctx || ctx->done) return 1;
     __u32 pos = ctx->pos;
-    if (pos >= DNS_SCAN_LEN - 1) { ctx->done = 1; return 1; }
+    if (pos >= DNS_SCAN_LEN - 1) {
+        ctx->done = 1;
+        return 1;
+    }
     __u8 b = ctx->buf[pos & DNS_SCAN_MASK];
 
     if (ctx->label_left == 0) {
-        if (b == 0 || (b & 0xC0) || b > DNS_LABEL_MAX) { ctx->done = 1; return 1; }
-        if (pos + 1u + (__u32)b > DNS_SCAN_LEN)        { ctx->done = 1; return 1; }
+        if (b == 0 || (b & 0xC0) || b > DNS_LABEL_MAX) {
+            ctx->done = 1;
+            return 1;
+        }
+        if (pos + 1u + (__u32)b > DNS_SCAN_LEN) {
+            ctx->done = 1;
+            return 1;
+        }
         __u32 needed = (__u32)b + (ctx->written > 0 ? 1u : 0u);
         /* Output would overflow: stop cleanly, keep the valid prefix. */
-        if (ctx->written + needed >= MAX_NAME_LEN)     { ctx->done = 1; return 1; }
+        if (ctx->written + needed >= MAX_NAME_LEN) {
+            ctx->done = 1;
+            return 1;
+        }
         if (ctx->written > 0) {
             ctx->out[ctx->written & NAME_BUF_MASK] = '.';
             ctx->written++;
@@ -341,9 +354,8 @@ static long dns_label_cb(__u32 index, void *unused)
 /* Parse the QNAME of the first question in a DNS query payload and write a
  * lowercased dotted form into `out` (NAME_BUF_LEN bytes). Returns 0 on success,
  * -1 if no QNAME could be extracted. */
-static __always_inline int parse_dns_qname(struct __sk_buff *skb,
-                                           __u32 payload_off,
-                                           char *out, __u8 *out_len)
+static __always_inline int parse_dns_qname(struct __sk_buff *skb, __u32 payload_off, char *out,
+                                           __u8 *out_len)
 {
     __u32 zero = 0;
     struct dns_parse_ctx_t *ctx = bpf_map_lookup_elem(&dns_query_scratch, &zero);
@@ -394,13 +406,13 @@ static __always_inline int parse_dns_qname(struct __sk_buff *skb,
 /* Context for the bpf_loop-driven question-QNAME walker over the bigger
  * response buffer. Same shape as dns_parse_ctx_t but with DNS_RESP_SCAN_LEN. */
 struct dns_resp_ctx_t {
-    __u8  buf[DNS_RESP_SCAN_LEN];
-    char  qname[NAME_BUF_LEN];     /* parsed question QNAME */
+    __u8 buf[DNS_RESP_SCAN_LEN];
+    char qname[NAME_BUF_LEN]; /* parsed question QNAME */
     __u32 pos;
     __u32 qname_written;
-    __u8  label_left;
-    __u8  qname_done;
-    __u8  qname_overflow;          /* set when truncation happened in qname */
+    __u8 label_left;
+    __u8 qname_done;
+    __u8 qname_overflow; /* set when truncation happened in qname */
 };
 
 struct {
@@ -412,13 +424,16 @@ struct {
 
 /* Same one-byte-per-call shape as dns_label_cb. On overflow it keeps walking
  * (without copying) so pos still ends at the answer section. */
-static long resp_qname_cb(__u32 index, void *unused)
+static long resp_qname_cb(__u32 index __unused, void *arg __unused)
 {
     __u32 zero = 0;
     struct dns_resp_ctx_t *ctx = bpf_map_lookup_elem(&dns_resp_scratch, &zero);
     if (!ctx || ctx->qname_done) return 1;
     __u32 pos = ctx->pos;
-    if (pos >= DNS_RESP_SCAN_LEN - 1) { ctx->qname_done = 1; return 1; }
+    if (pos >= DNS_RESP_SCAN_LEN - 1) {
+        ctx->qname_done = 1;
+        return 1;
+    }
     __u8 b = ctx->buf[pos & DNS_RESP_SCAN_MASK];
 
     if (ctx->label_left == 0) {
@@ -433,8 +448,14 @@ static long resp_qname_cb(__u32 index, void *unused)
             ctx->qname_done = 1;
             return 1;
         }
-        if (b > DNS_LABEL_MAX)                          { ctx->qname_done = 1; return 1; }
-        if (pos + 1u + (__u32)b > DNS_RESP_SCAN_LEN)    { ctx->qname_done = 1; return 1; }
+        if (b > DNS_LABEL_MAX) {
+            ctx->qname_done = 1;
+            return 1;
+        }
+        if (pos + 1u + (__u32)b > DNS_RESP_SCAN_LEN) {
+            ctx->qname_done = 1;
+            return 1;
+        }
         __u32 needed = (__u32)b + (ctx->qname_written > 0 ? 1u : 0u);
         if (ctx->qname_written + needed >= MAX_NAME_LEN) {
             ctx->qname_overflow = 1;
@@ -463,12 +484,12 @@ static long resp_qname_cb(__u32 index, void *unused)
  * variable-offset reads off a single large stack buffer. */
 struct dns_ans_ctx_t {
     struct __sk_buff *skb;
-    const char       *qname;
-    __u32            pos;        /* absolute byte offset into the skb */
-    __u32            skb_len;
-    __u32            ifindex;
-    __u32            qwire;      /* wire length of the question's QNAME */
-    __u8             qname_len;
+    const char *qname;
+    __u32 pos; /* absolute byte offset into the skb */
+    __u32 skb_len;
+    __u32 ifindex;
+    __u32 qwire; /* wire length of the question's QNAME */
+    __u8 qname_len;
 };
 
 /* The answer-section walker reads directly from the skb via fixed-size loads
@@ -477,13 +498,13 @@ struct dns_ans_ctx_t {
  * 2-byte compression pointer or, from servers that don't compress (CoreDNS
  * and other miekg/dns servers), the question's name written out again. Any
  * other inline name (e.g. a CNAME target) stops the walk. */
-static long resp_answer_cb(__u32 index, struct dns_ans_ctx_t *ctx)
+static long resp_answer_cb(__u32 index __unused, struct dns_ans_ctx_t *ctx)
 {
     __u32 pos = ctx->pos;
     __u32 skb_len = ctx->skb_len;
     /* Need at least 2 (NAME compression pointer) + 10 (RR header). */
     if (pos + 12u > skb_len) return 1;
-    if (pos + 12u < pos)      return 1;   /* defensive: wrap guard */
+    if (pos + 12u < pos) return 1; /* defensive: wrap guard */
 
     /* Load NAME(2) + TYPE(2) + CLASS(2) + TTL(4) + RDLEN(2) in one helper call. */
     __u8 hdr[12];
@@ -497,29 +518,26 @@ static long resp_answer_cb(__u32 index, struct dns_ans_ctx_t *ctx)
         pos += qw - 2u;
         if (pos + 12u > skb_len) return 1;
         if (bpf_skb_load_bytes(ctx->skb, pos, hdr, 12) < 0) return 1;
-        if (hdr[1] != 0) return 1;   /* names end with the root label */
+        if (hdr[1] != 0) return 1; /* names end with the root label */
     }
-    __u16 rtype  = ((__u16)hdr[2] << 8) | (__u16)hdr[3];
+    __u16 rtype = ((__u16)hdr[2] << 8) | (__u16)hdr[3];
     __u16 rclass = ((__u16)hdr[4] << 8) | (__u16)hdr[5];
-    __u16 rdlen  = ((__u16)hdr[10] << 8) | (__u16)hdr[11];
+    __u16 rdlen = ((__u16)hdr[10] << 8) | (__u16)hdr[11];
 
     __u32 rdata_off = pos + 12u;
-    __u32 next_pos  = rdata_off + (__u32)rdlen;
+    __u32 next_pos = rdata_off + (__u32)rdlen;
     if (next_pos > skb_len || next_pos < rdata_off) return 1;
 
     if (rtype == 1 && rclass == 1 && rdlen == 4) {
         __u8 ipbuf[4];
         if (bpf_skb_load_bytes(ctx->skb, rdata_off, ipbuf, 4) >= 0) {
-            __u32 ip = (__u32)ipbuf[0]
-                     | ((__u32)ipbuf[1] << 8)
-                     | ((__u32)ipbuf[2] << 16)
-                     | ((__u32)ipbuf[3] << 24);
-            struct dns_resolved_event_t *e =
-                bpf_ringbuf_reserve(&dns_resolved, sizeof(*e), 0);
+            __u32 ip = (__u32)ipbuf[0] | ((__u32)ipbuf[1] << 8) | ((__u32)ipbuf[2] << 16) |
+                       ((__u32)ipbuf[3] << 24);
+            struct dns_resolved_event_t *e = bpf_ringbuf_reserve(&dns_resolved, sizeof(*e), 0);
             if (e) {
-                e->ts_ns    = bpf_ktime_get_ns();
-                e->ifindex  = ctx->ifindex;
-                e->ip       = ip;
+                e->ts_ns = bpf_ktime_get_ns();
+                e->ifindex = ctx->ifindex;
+                e->ip = ip;
                 e->name_len = ctx->qname_len;
                 __builtin_memcpy(e->name, ctx->qname, NAME_BUF_LEN);
                 bpf_ringbuf_submit(e, 0);
@@ -533,24 +551,24 @@ static long resp_answer_cb(__u32 index, struct dns_ans_ctx_t *ctx)
 
 /* Read primitives use bpf_skb_load_bytes — no pkt-pointer arithmetic; the
  * helper handles bounds internally so the verifier just tracks stack buffers. */
-#define LD_U8(off, dst)                                                       \
-    do {                                                                      \
-        __u8 tmp_;                                                            \
-        if (bpf_skb_load_bytes(skb, (__u32)(off), &tmp_, 1) < 0) return -1;   \
-        (dst) = tmp_;                                                         \
+#define LD_U8(off, dst)                                                                            \
+    do {                                                                                           \
+        __u8 tmp_;                                                                                 \
+        if (bpf_skb_load_bytes(skb, (__u32)(off), &tmp_, 1) < 0) return -1;                        \
+        (dst) = tmp_;                                                                              \
     } while (0)
 
-#define LD_U16(off, dst)                                                      \
-    do {                                                                      \
-        __u8 tmp_[2];                                                         \
-        if (bpf_skb_load_bytes(skb, (__u32)(off), tmp_, 2) < 0) return -1;    \
-        (dst) = ((__u16)tmp_[0] << 8) | ((__u16)tmp_[1]);                     \
+#define LD_U16(off, dst)                                                                           \
+    do {                                                                                           \
+        __u8 tmp_[2];                                                                              \
+        if (bpf_skb_load_bytes(skb, (__u32)(off), tmp_, 2) < 0) return -1;                         \
+        (dst) = ((__u16)tmp_[0] << 8) | ((__u16)tmp_[1]);                                          \
     } while (0)
 
-static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off,
-                                     char *out, __u8 *out_len)
+static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, char *out,
+                                     __u8 *out_len)
 {
-    __u8  rec_type, hs_type;
+    __u8 rec_type, hs_type;
 
     LD_U8(payload_off + 0, rec_type);
     if (rec_type != 0x16) return -1;
@@ -634,8 +652,7 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off,
 #undef LD_U8
 #undef LD_U16
 
-static __always_inline int name_equal(const char *a, __u32 a_len,
-                                      const char *b, __u32 b_len)
+static __always_inline int name_equal(const char *a, __u32 a_len, const char *b, __u32 b_len)
 {
     if (a_len != b_len) return 0;
     if (a_len == 0 || a_len > MAX_NAME_LEN) return 0;
@@ -647,8 +664,8 @@ static __always_inline int name_equal(const char *a, __u32 a_len,
     return 1;
 }
 
-static __always_inline int suffix_match(const char *sni, __u32 sni_len,
-                                        const char *suf, __u32 suf_len)
+static __always_inline int suffix_match(const char *sni, __u32 sni_len, const char *suf,
+                                        __u32 suf_len)
 {
     if (suf_len == 0 || suf_len > MAX_NAME_LEN) return 0;
     if (sni_len < suf_len) return 0;
@@ -671,11 +688,11 @@ static __always_inline int suffix_match(const char *sni, __u32 sni_len,
 
 /* Callback context for bpf_loop. */
 struct match_ctx_t {
-    char     sni[NAME_BUF_LEN];
-    __u32    sni_len;
-    __u32    gen;
-    __u8     kind;     /* 0 = exact, 1 = suffix */
-    __u8     found;
+    char sni[NAME_BUF_LEN];
+    __u32 sni_len;
+    __u32 gen;
+    __u8 kind; /* 0 = exact, 1 = suffix */
+    __u8 found;
 };
 
 static long match_cb(__u32 index, struct match_ctx_t *ctx)
@@ -701,8 +718,8 @@ static long match_cb(__u32 index, struct match_ctx_t *ctx)
     return 0;
 }
 
-static __always_inline int match_policy(const struct policy_meta_t *m,
-                                        const char *sni, __u8 sni_len)
+static __always_inline int match_policy(const struct policy_meta_t *m, const char *sni,
+                                        __u8 sni_len)
 {
     struct match_ctx_t ctx = {};
     ctx.gen = m->gen;
@@ -713,7 +730,7 @@ static __always_inline int match_policy(const struct policy_meta_t *m,
         ctx.sni[i & NAME_BUF_MASK] = sni[i & NAME_BUF_MASK];
     }
 
-    ctx.kind  = 0;
+    ctx.kind = 0;
     ctx.found = 0;
     bpf_loop(m->n_exact, match_cb, &ctx, 0);
     if (ctx.found) return 1;
@@ -727,10 +744,9 @@ static __always_inline int match_policy(const struct policy_meta_t *m,
 
 /* Insert a verdict into the connection-tracking map. Wrapped to keep the call
  * sites readable. */
-static __always_inline void ct_put_flags(const struct ct_key_t *ck, __u8 verdict,
-                                         __u64 flags)
+static __always_inline void ct_put_flags(const struct ct_key_t *ck, __u8 verdict, __u64 flags)
 {
-    struct ct_val_t v = { .verdict = verdict };
+    struct ct_val_t v = {.verdict = verdict};
     bpf_map_update_elem(&ct, ck, &v, flags);
 }
 
@@ -754,7 +770,7 @@ int blocky_egress(struct __sk_buff *skb)
 
     /* Reload packet pointers AFTER any helper call: the verifier invalidates
      * pkt-typed registers across helpers. */
-    void *data     = (void *)(long)skb->data;
+    void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
 
     if (data + sizeof(struct ethhdr) > data_end) return TC_ACT_OK;
@@ -765,15 +781,13 @@ int blocky_egress(struct __sk_buff *skb)
         if (m->observe || eth->h_proto == bpf_htons(ETH_P_ARP)) {
             return TC_ACT_OK;
         }
-        if (eth->h_proto == bpf_htons(ETH_P_IPV6) &&
-            l3 + sizeof(struct ipv6hdr) + 4 <= data_end) {
+        if (eth->h_proto == bpf_htons(ETH_P_IPV6) && l3 + sizeof(struct ipv6hdr) + 4 <= data_end) {
             struct ipv6hdr *ip6 = l3;
             if (ip6->nexthdr == IPPROTO_TCP || ip6->nexthdr == IPPROTO_UDP) {
                 __u16 *ports = (void *)(ip6 + 1);
-                emit(ifindex, 0, 0, bpf_ntohs(ports[0]), bpf_ntohs(ports[1]),
-                     ip6->nexthdr, VERDICT_DENY,
-                     m->mode == MODE_QUARANTINE ? REASON_QUARANTINED
-                                                : REASON_IPV6_BLOCKED, 0, 0);
+                emit(ifindex, 0, 0, bpf_ntohs(ports[0]), bpf_ntohs(ports[1]), ip6->nexthdr,
+                     VERDICT_DENY,
+                     m->mode == MODE_QUARANTINE ? REASON_QUARANTINED : REASON_IPV6_BLOCKED, 0, 0);
             }
         }
         return TC_ACT_SHOT;
@@ -782,13 +796,14 @@ int blocky_egress(struct __sk_buff *skb)
     /* Before any header validation: malformed packets must not slip past. */
     if (m->mode == MODE_QUARANTINE) {
         __u32 qsip = 0, qdip = 0;
-        __u8  qproto = 0;
+        __u8 qproto = 0;
         if (l3 + sizeof(struct iphdr) <= data_end) {
             struct iphdr *qip = l3;
-            qsip = qip->saddr; qdip = qip->daddr; qproto = qip->protocol;
+            qsip = qip->saddr;
+            qdip = qip->daddr;
+            qproto = qip->protocol;
         }
-        emit(ifindex, qsip, qdip, 0, 0, qproto,
-             VERDICT_DENY, REASON_QUARANTINED, 0, 0);
+        emit(ifindex, qsip, qdip, 0, 0, qproto, VERDICT_DENY, REASON_QUARANTINED, 0, 0);
         return TC_ACT_SHOT;
     }
 
@@ -801,10 +816,10 @@ int blocky_egress(struct __sk_buff *skb)
 
     __u32 sip = ip->saddr;
     __u32 dip = ip->daddr;
-    __u8  proto = ip->protocol;
+    __u8 proto = ip->protocol;
     __u16 sport = 0, dport = 0;
     __u32 tcp_hlen = 0;
-    int tcp_syn = 0;   /* SYN without ACK: a new connection */
+    int tcp_syn = 0; /* SYN without ACK: a new connection */
 
     if (proto == IPPROTO_TCP) {
         if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
@@ -828,14 +843,19 @@ int blocky_egress(struct __sk_buff *skb)
      * on the same 5-tuple, nor an inbound entry planted by blocky_response. */
     int is_dns_query = (proto == IPPROTO_UDP && dport == 53);
     struct ct_key_t ck = {
-        .ifindex = ifindex, .gen = m->gen, .sip = sip, .dip = dip,
-        .sport = sport, .dport = dport, .proto = proto,
+        .ifindex = ifindex,
+        .gen = m->gen,
+        .sip = sip,
+        .dip = dip,
+        .sport = sport,
+        .dport = dport,
+        .proto = proto,
     };
     if (!is_dns_query && !tcp_syn) {
         struct ct_val_t *cv = bpf_map_lookup_elem(&ct, &ck);
         if (cv) {
             if (cv->verdict == VERDICT_ALLOW) return TC_ACT_OK;
-            if (cv->verdict == VERDICT_DENY)  return TC_ACT_SHOT;
+            if (cv->verdict == VERDICT_DENY) return TC_ACT_SHOT;
         }
     }
 
@@ -843,13 +863,12 @@ int blocky_egress(struct __sk_buff *skb)
      * SNI. DNS queries still go on to the QNAME parser below. */
     int cidr_ok = 0;
     if (m->n_cidrs > 0) {
-        struct cidr_key_t lk = { .prefixlen = 64, .gen = m->gen, .ip = dip };
+        struct cidr_key_t lk = {.prefixlen = 64, .gen = m->gen, .ip = dip};
         __u8 *cv = bpf_map_lookup_elem(&policy_cidrs, &lk);
         cidr_ok = cv && *cv == 1;
     }
     if (cidr_ok && !is_dns_query) {
-        emit(ifindex, sip, dip, sport, dport, proto,
-             VERDICT_ALLOW, REASON_CIDR_ALLOWED, 0, 0);
+        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_CIDR_ALLOWED, 0, 0);
         ct_put(&ck, VERDICT_ALLOW);
         return TC_ACT_OK;
     }
@@ -860,16 +879,15 @@ int blocky_egress(struct __sk_buff *skb)
      * operator can see what the container is doing without breaking it.
      * A DNS query to an allowed range skips both. */
     if (!cidr_ok && m->n_ports > 0) {
-        struct port_key_t pk = { .gen = m->gen, .port = dport };
+        struct port_key_t pk = {.gen = m->gen, .port = dport};
         if (!bpf_map_lookup_elem(&policy_ports, &pk)) {
             if (m->observe) {
-                emit(ifindex, sip, dip, sport, dport, proto,
-                     VERDICT_ALLOW, REASON_PORT_ALLOWED, 0, 0);
+                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
+                     0);
                 ct_put(&ck, VERDICT_ALLOW);
                 return TC_ACT_OK;
             }
-            emit(ifindex, sip, dip, sport, dport, proto,
-                 VERDICT_DENY, REASON_PORT_BLOCKED, 0, 0);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_PORT_BLOCKED, 0, 0);
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
@@ -878,13 +896,12 @@ int blocky_egress(struct __sk_buff *skb)
          * exempt only towards the container's own resolvers, or port 53
          * would carry any protocol to any host. The DNS branches fall
          * through to the per-protocol emit blocks below. */
-        int is_dns = (dport == 53 &&
-                      (proto == IPPROTO_UDP || proto == IPPROTO_TCP));
+        int is_dns = (dport == 53 && (proto == IPPROTO_UDP || proto == IPPROTO_TCP));
         if (is_dns && !m->observe) {
-            struct resolver_key_t rk = { .gen = m->gen, .ip = dip };
+            struct resolver_key_t rk = {.gen = m->gen, .ip = dip};
             if (!bpf_map_lookup_elem(&policy_resolvers, &rk)) {
-                emit(ifindex, sip, dip, sport, dport, proto,
-                     VERDICT_DENY, REASON_DNS_BLOCKED, 0, 0);
+                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_DNS_BLOCKED, 0,
+                     0);
                 ct_put(&ck, VERDICT_DENY);
                 return TC_ACT_SHOT;
             }
@@ -894,13 +911,13 @@ int blocky_egress(struct __sk_buff *skb)
                         ((m->n_exact + m->n_suffix) > 0 || m->observe));
         if (!is_dns && !is_https) {
             if (m->observe) {
-                emit(ifindex, sip, dip, sport, dport, proto,
-                     VERDICT_ALLOW, REASON_PORT_ALLOWED, 0, 0);
+                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
+                     0);
                 ct_put(&ck, VERDICT_ALLOW);
                 return TC_ACT_OK;
             }
-            emit(ifindex, sip, dip, sport, dport, proto,
-                 VERDICT_DENY, REASON_NON_TLS_RESTRICTED, 0, 0);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_NON_TLS_RESTRICTED, 0,
+                 0);
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
@@ -908,20 +925,19 @@ int blocky_egress(struct __sk_buff *skb)
 
     /* UDP/53: parse QNAME, emit dns-exempt, never ct (per-packet visibility). */
     if (is_dns_query) {
-        __u32 udp_payload_off = (__u32)sizeof(struct ethhdr) + ip_hlen +
-                                (__u32)sizeof(struct udphdr);
+        __u32 udp_payload_off =
+            (__u32)sizeof(struct ethhdr) + ip_hlen + (__u32)sizeof(struct udphdr);
         char q_buf[NAME_BUF_LEN] = {0};
         __u8 q_len = 0;
         (void)parse_dns_qname(skb, udp_payload_off, q_buf, &q_len);
-        emit(ifindex, sip, dip, sport, dport, proto,
-             VERDICT_ALLOW, REASON_DNS_EXEMPT, q_buf, q_len);
+        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_DNS_EXEMPT, q_buf,
+             q_len);
         return TC_ACT_OK;
     }
 
     /* TCP/53: no QNAME parser yet, emit unnamed dns-exempt. */
     if (proto == IPPROTO_TCP && dport == 53) {
-        emit(ifindex, sip, dip, sport, dport, proto,
-             VERDICT_ALLOW, REASON_DNS_EXEMPT, 0, 0);
+        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_DNS_EXEMPT, 0, 0);
         ct_put(&ck, VERDICT_ALLOW);
         return TC_ACT_OK;
     }
@@ -929,8 +945,8 @@ int blocky_egress(struct __sk_buff *skb)
     /* TCP/443 with a non-empty domain list ⇒ SNI matching applies. We also
      * parse SNI in observe-only mode so the dashboard sees which domains a
      * container is talking to even though every flow is allowed. */
-    int sni_active = (proto == IPPROTO_TCP && dport == 443 &&
-                      ((m->n_exact + m->n_suffix) > 0 || m->observe));
+    int sni_active =
+        (proto == IPPROTO_TCP && dport == 443 && ((m->n_exact + m->n_suffix) > 0 || m->observe));
     if (sni_active) {
         __u32 payload_off = sizeof(struct ethhdr) + ip_hlen + tcp_hlen;
         /* SYN/ACK/FIN with no TLS payload: pass, marking the flow pending
@@ -946,38 +962,37 @@ int blocky_egress(struct __sk_buff *skb)
         int rc = parse_sni(skb, payload_off, sni_buf, &sni_len);
         if (rc != 0 || sni_len == 0) {
             if (m->observe) {
-                emit(ifindex, sip, dip, sport, dport, proto,
-                     VERDICT_ALLOW, REASON_PORT_ALLOWED, 0, 0);
+                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
+                     0);
                 ct_put(&ck, VERDICT_ALLOW);
                 return TC_ACT_OK;
             }
-            emit(ifindex, sip, dip, sport, dport, proto,
-                 VERDICT_DENY, REASON_TLS_PARSE_FAILED, 0, 0);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_TLS_PARSE_FAILED, 0,
+                 0);
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
         if (match_policy(m, sni_buf, sni_len)) {
             ct_put(&ck, VERDICT_ALLOW);
-            emit(ifindex, sip, dip, sport, dport, proto,
-                 VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf, sni_len);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf,
+                 sni_len);
             return TC_ACT_OK;
         }
         if (m->observe) {
             ct_put(&ck, VERDICT_ALLOW);
-            emit(ifindex, sip, dip, sport, dport, proto,
-                 VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf, sni_len);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf,
+                 sni_len);
             return TC_ACT_OK;
         }
         ct_put(&ck, VERDICT_DENY);
-        emit(ifindex, sip, dip, sport, dport, proto,
-             VERDICT_DENY, REASON_SNI_BLOCKED, sni_buf, sni_len);
+        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_SNI_BLOCKED, sni_buf,
+             sni_len);
         return TC_ACT_SHOT;
     }
 
     /* Port gate matched, no L7 inspection applies: emit one allow event per
      * new flow and let subsequent packets short-circuit via ct. */
-    emit(ifindex, sip, dip, sport, dport, proto,
-         VERDICT_ALLOW, REASON_PORT_ALLOWED, 0, 0);
+    emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0, 0);
     ct_put(&ck, VERDICT_ALLOW);
     return TC_ACT_OK;
 }
@@ -997,7 +1012,7 @@ int blocky_response(struct __sk_buff *skb)
     struct policy_meta_t *m = bpf_map_lookup_elem(&policy_meta, &ifindex);
     if (!m || m->mode == MODE_PASS) return TC_ACT_OK;
 
-    void *data     = (void *)(long)skb->data;
+    void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
     if (data + sizeof(struct ethhdr) > data_end) return TC_ACT_OK;
     struct ethhdr *eth = data;
@@ -1019,13 +1034,16 @@ int blocky_response(struct __sk_buff *skb)
     if (ip->protocol == IPPROTO_TCP) {
         if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
         struct tcphdr *tcp = l4;
-        struct inbound_key_t ik = { .gen = m->gen, .port = bpf_ntohs(tcp->dest),
-                                    .proto = IPPROTO_TCP };
+        struct inbound_key_t ik = {
+            .gen = m->gen, .port = bpf_ntohs(tcp->dest), .proto = IPPROTO_TCP};
         if (tcp->syn && !tcp->ack && bpf_map_lookup_elem(&policy_inbound, &ik)) {
             struct ct_key_t rk = {
-                .ifindex = ifindex, .gen = m->gen,
-                .sip = ip->daddr, .dip = ip->saddr,
-                .sport = bpf_ntohs(tcp->dest), .dport = bpf_ntohs(tcp->source),
+                .ifindex = ifindex,
+                .gen = m->gen,
+                .sip = ip->daddr,
+                .dip = ip->saddr,
+                .sport = bpf_ntohs(tcp->dest),
+                .dport = bpf_ntohs(tcp->source),
                 .proto = IPPROTO_TCP,
             };
             ct_put_flags(&rk, VERDICT_ALLOW, BPF_NOEXIST);
@@ -1038,13 +1056,15 @@ int blocky_response(struct __sk_buff *skb)
     struct udphdr *u = l4;
     __u16 sport = bpf_ntohs(u->source);
     if (sport != 53) {
-        struct inbound_key_t ik = { .gen = m->gen, .port = bpf_ntohs(u->dest),
-                                    .proto = IPPROTO_UDP };
+        struct inbound_key_t ik = {.gen = m->gen, .port = bpf_ntohs(u->dest), .proto = IPPROTO_UDP};
         if (!bpf_map_lookup_elem(&policy_inbound, &ik)) return TC_ACT_OK;
         struct ct_key_t rk = {
-            .ifindex = ifindex, .gen = m->gen,
-            .sip = ip->daddr, .dip = ip->saddr,
-            .sport = bpf_ntohs(u->dest), .dport = sport,
+            .ifindex = ifindex,
+            .gen = m->gen,
+            .sip = ip->daddr,
+            .dip = ip->saddr,
+            .sport = bpf_ntohs(u->dest),
+            .dport = sport,
             .proto = IPPROTO_UDP,
         };
         if (!bpf_map_lookup_elem(&ct, &rk)) {
@@ -1053,8 +1073,7 @@ int blocky_response(struct __sk_buff *skb)
         return TC_ACT_OK;
     }
 
-    __u32 payload_off = (__u32)sizeof(struct ethhdr) + ip_hlen +
-                       (__u32)sizeof(struct udphdr);
+    __u32 payload_off = (__u32)sizeof(struct ethhdr) + ip_hlen + (__u32)sizeof(struct udphdr);
     __u32 skb_len = skb->len;
     if (skb_len <= payload_off) return TC_ACT_OK;
     __u32 avail = skb_len - payload_off;
@@ -1085,7 +1104,7 @@ int blocky_response(struct __sk_buff *skb)
     __u32 qpos = rctx->pos;
     if (qname_written == 0) return TC_ACT_OK;
     if (qpos > DNS_RESP_SCAN_LEN - 4u) return TC_ACT_OK;
-    __u32 ans_off = payload_off + qpos + 4u;   /* abs offset of 1st answer */
+    __u32 ans_off = payload_off + qpos + 4u; /* abs offset of 1st answer */
 
     /* Bound the answer count by both the wire-format counter and the local
      * iteration cap so the verifier sees a constant outer bound. */
@@ -1093,14 +1112,13 @@ int blocky_response(struct __sk_buff *skb)
     if (n > MAX_DNS_ANSWERS) n = MAX_DNS_ANSWERS; /* verifier hint */
 
     struct dns_ans_ctx_t actx = {};
-    actx.skb       = skb;
-    actx.qname     = rctx->qname;
-    actx.qname_len = (__u8)(qname_written > MAX_NAME_LEN ? MAX_NAME_LEN
-                                                         : qname_written);
-    actx.pos       = ans_off;
-    actx.skb_len   = skb_len;
-    actx.ifindex   = ifindex;
-    actx.qwire     = qpos - DNS_HEADER_LEN;
+    actx.skb = skb;
+    actx.qname = rctx->qname;
+    actx.qname_len = (__u8)(qname_written > MAX_NAME_LEN ? MAX_NAME_LEN : qname_written);
+    actx.pos = ans_off;
+    actx.skb_len = skb_len;
+    actx.ifindex = ifindex;
+    actx.qwire = qpos - DNS_HEADER_LEN;
     bpf_loop(n, resp_answer_cb, &actx, 0);
 
     return TC_ACT_OK;

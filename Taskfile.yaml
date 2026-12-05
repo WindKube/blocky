@@ -107,6 +107,19 @@ tasks:
     cmds:
       - PATH="$(go env GOPATH)/bin:$PATH" golangci-lint run ./...
 
+  lint:bpf:
+    desc: Check blocky.c with clang-format and clang-tidy (configs in internal/bpf)
+    dir: internal/bpf
+    cmds:
+      - clang-format --dry-run --Werror blocky.c headers/vmlinux.h
+      - clang-tidy blocky.c
+
+  fmt:bpf:
+    desc: Format blocky.c with clang-format
+    dir: internal/bpf
+    cmds:
+      - clang-format -i blocky.c headers/vmlinux.h
+
   test:
     desc: Run unit tests (no kernel, no docker)
     cmds:

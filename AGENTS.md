@@ -137,3 +137,8 @@
 ## Stacked PRs
 
 - `gh stack init` branches from the *local* `main`, which can be stale (and checked out in another worktree, so `git branch -f main` fails). Check `git log -1` after init and `git reset --hard origin/main` if needed.
+
+## BPF tooling
+
+- bpf2go builds with `-Wall -Wextra -Werror`. `headers/vmlinux.h` carries `#pragma clang system_header` so the vendored snapshots' warnings don't count; keep it when refreshing them. Unused bpf_loop callback params take `__unused`.
+- `task lint:bpf` / `task fmt:bpf`: clang-format and clang-tidy with `internal/bpf/.clang-format`, `.clang-tidy` and `compile_flags.txt` (flags for tidy and clangd, x86). CI job `bpf clang-format and clang-tidy` runs Ubuntu 24.04's `clang-format-18`/`clang-tidy-18` on `ubuntu-24.04` (not `-latest`): another clang-format major reformats. With the local extracted toolchain, pass `--extra-arg=-I<dir>/usr/include` to clang-tidy for the libbpf headers.
