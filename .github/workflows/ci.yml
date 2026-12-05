@@ -141,12 +141,15 @@ jobs:
         run: go generate ./...
 
       - name: Build integration tests
-        run: go test -c -tags integration -o bpf.test ./internal/bpf
+        run: |
+          go test -c -tags integration -o bpf.test ./internal/bpf
+          go test -c -tags integration -o netns.test ./internal/netns
 
       - name: Load, attach to a veth and swap policies (root)
         run: |
           uname -r
           sudo ./bpf.test -test.v -test.count=1
+          sudo ./netns.test -test.v -test.count=1
 
   e2e:
     name: e2e

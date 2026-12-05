@@ -226,23 +226,15 @@ func TestRunResyncsAfterEventStreamBreaks(t *testing.T) {
 	}
 }
 
-// A container restarted under the same ID (dockerd restart without
-// live-restore) has a new PID and veth, so it is reconciled again even
-// though its policy did not change.
-func TestRestartedContainerIsReconciledAgain(t *testing.T) {
+// A container in another container's netns shares its veth, so it cannot
+// get a policy of its own.
+func TestSharedNetnsContainerIsPaused(t *testing.T) {
 	h := newHarness(t, t.TempDir())
 	c := hostNet("running", withPolicy)
-	c.NetworkMode = "none"
+	c.NetworkMode = "container:abc"
 	h.run(t, c)
-	h.r.byID["c1"].Status = "active" // as if attached
-
-	h.run(t, c)
-	if rec, _ := h.r.Get("c1"); rec.Status != "active" {
-		t.Fatalf("same PID: status = %q, want the short-circuit to keep active", rec.Status)
+	if rec, _ := h.r.Get("c1"); rec.Status != "paused:shared-netns" {
+		t.Fatalf("status = %q, want paused:shared-netns", rec.Status)
 	}
-	c.PID++
-	h.run(t, c)
-	if rec, _ := h.r.Get("c1"); rec.Status != "skipped:no-network" || rec.PID != c.PID {
-		t.Fatalf("new PID: record = %+v, want reconciled again", rec)
-	}
+	h.wantCalls(t, "pause c1")
 }

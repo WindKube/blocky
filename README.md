@@ -55,7 +55,8 @@ Typical use cases:
 Blocky watches the Docker event stream. For each container labelled
 `blocky.enabled=true`, or named by a policy in the YAML file or dashboard:
 
-1. The reconciler resolves the host-side end of the container's veth pair.
+1. The reconciler resolves the host-side end of each of the container's veth
+   pairs (one per network, also after `docker network connect`).
 2. A CO-RE eBPF program is attached on the egress hook (TCX where available,
    classic TC otherwise).
 3. The program parses the TLS ClientHello on tcp/443 to extract SNI, falls
@@ -203,8 +204,9 @@ clients reconnect under the new policy. A container whose policy can't be
 applied (an invalid label with no valid policy from another source, or a
 failed BPF map write) is **quarantined**: all its traffic but ARP is dropped with
 reason `quarantined` until the policy is fixed. A container with a policy that
-blocky can't attach to at all (no host-side veth, e.g. `--network host`) is
-**paused** (`docker pause`, status `paused:*`) instead of running unfiltered;
+blocky can't attach to at all (no host-side veth: `--network host`, a
+macvlan or ipvlan network, or `--network container:...`, which shares another
+container's veth) is **paused** (`docker pause`, status `paused:*`) instead of running unfiltered;
 blocky unpauses it once the policy is removed, also across daemon restarts
 (it remembers which containers it paused in `$BLOCKY_DATA_DIR`). `--network none` containers are
 left alone (`skipped:no-network`).

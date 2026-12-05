@@ -1,9 +1,4 @@
-// Package netns finds the host-side ifindex of a container's eth0 veth peer.
-//
-// Mechanism: enter the container's network namespace (via /proc/<pid>/ns/net),
-// look up the link named "eth0" (or "ens0", "enp0" depending on cni; "eth0" is
-// Docker's default), read its Link.Attrs().ParentIndex. That is the ifindex of
-// the host-side peer that we attach the BPF program to.
+// Package netns finds the host-side veth peers of a container's interfaces.
 //
 // Discovery is done from a goroutine locked to a single OS thread, so the
 // thread's netns swap stays scoped to that thread.
@@ -18,78 +13,86 @@ import (
 	"github.com/vishvananda/netns"
 )
 
-// Default container-side interface name on Docker bridge / docker_gwbridge networks.
-const defaultContainerIface = "eth0"
+// ErrUnfilterable is returned for a container with an interface whose
+// traffic does not cross a host-side veth (macvlan, ipvlan, ...), or that
+// shares the host's network namespace.
+var ErrUnfilterable = errors.New("interface cannot be filtered")
 
-// FindHostVethIfindex returns the host-side veth ifindex for the container PID.
-//
-// It tries `eth0` by default; pass extra names via candidates to widen the search.
-func FindHostVethIfindex(pid int, candidates ...string) (int, error) {
+// FindHostVeths returns the host-side ifindex of every veth in the network
+// namespace of pid whose peer is in the host namespace. Loopback, veth
+// pairs inside the container and virtual interfaces whose traffic leaves
+// through a veth (tun, wireguard, ...) are ignored.
+func FindHostVeths(pid int) ([]int, error) {
 	if pid <= 0 {
-		return 0, fmt.Errorf("invalid pid %d", pid)
+		return nil, fmt.Errorf("invalid pid %d", pid)
 	}
-	if len(candidates) == 0 {
-		candidates = []string{defaultContainerIface}
-	}
-
-	// Two channels: one for the result, one for the error. Use a goroutine
-	// locked to a single OS thread so the netns switch is scoped.
 	type result struct {
-		ifindex int
-		err     error
+		ifindexes []int
+		err       error
 	}
 	done := make(chan result, 1)
-
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-
-		host, err := netns.Get()
-		if err != nil {
-			done <- result{err: fmt.Errorf("get host netns: %w", err)}
-			return
-		}
-		defer func() { _ = host.Close() }()
-
-		target, err := netns.GetFromPid(pid)
-		if err != nil {
-			done <- result{err: fmt.Errorf("get netns for pid %d: %w", pid, err)}
-			return
-		}
-		defer func() { _ = target.Close() }()
-
-		if err := netns.Set(target); err != nil {
-			done <- result{err: fmt.Errorf("enter target netns: %w", err)}
-			return
-		}
-		// Restore host netns no matter what; the os-thread will be discarded
-		// anyway when we return without unlocking, but defensive Set is cheap.
-		defer func() { _ = netns.Set(host) }()
-
-		var ifindex int
-		var firstErr error
-		for _, name := range candidates {
-			link, err := netlink.LinkByName(name)
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			ifindex = link.Attrs().ParentIndex
-			if ifindex == 0 {
-				firstErr = fmt.Errorf("%s has no ParentIndex (not a veth?)", name)
-				continue
-			}
-			done <- result{ifindex: ifindex}
-			return
-		}
-		if firstErr == nil {
-			firstErr = errors.New("no candidate interface found")
-		}
-		done <- result{err: fmt.Errorf("find host veth for pid %d: %w", pid, firstErr)}
+		ifindexes, err := hostVeths(pid)
+		done <- result{ifindexes, err}
 	}()
-
 	r := <-done
-	return r.ifindex, r.err
+	if r.err != nil {
+		return nil, fmt.Errorf("find host veths for pid %d: %w", pid, r.err)
+	}
+	return r.ifindexes, nil
+}
+
+func hostVeths(pid int) ([]int, error) {
+	host, err := netns.Get()
+	if err != nil {
+		return nil, fmt.Errorf("get host netns: %w", err)
+	}
+	defer func() { _ = host.Close() }()
+	target, err := netns.GetFromPid(pid)
+	if err != nil {
+		return nil, fmt.Errorf("get netns: %w", err)
+	}
+	defer func() { _ = target.Close() }()
+	if host.Equal(target) {
+		return nil, fmt.Errorf("%w: host network namespace", ErrUnfilterable)
+	}
+	if err := netns.Set(target); err != nil {
+		return nil, fmt.Errorf("enter netns: %w", err)
+	}
+	defer func() { _ = netns.Set(host) }()
+
+	// The id this namespace knows the host namespace by; a veth whose peer
+	// is in the host carries it as its link netnsid.
+	hostID, err := netlink.GetNetNsIdByFd(int(host))
+	if err != nil {
+		return nil, fmt.Errorf("host netnsid: %w", err)
+	}
+	links, err := netlink.LinkList()
+	if err != nil {
+		return nil, fmt.Errorf("list links: %w", err)
+	}
+	var out []int
+	for _, l := range links {
+		a := l.Attrs()
+		switch l.Type() {
+		case "veth":
+			switch {
+			case a.NetNsID == -1:
+				// Both ends in the container: its traffic leaves through
+				// another veth.
+			case a.NetNsID != hostID || hostID < 0 || a.ParentIndex == 0:
+				return nil, fmt.Errorf("%w: peer of %s is not in the host namespace", ErrUnfilterable, a.Name)
+			default:
+				out = append(out, a.ParentIndex)
+			}
+		case "macvlan", "macvtap", "ipvlan", "ipvtap":
+			return nil, fmt.Errorf("%w: %s is %s", ErrUnfilterable, a.Name, l.Type())
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no veth found")
+	}
+	return out, nil
 }
