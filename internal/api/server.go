@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"blocky/internal/config"
+	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
@@ -34,7 +35,7 @@ type Server struct {
 // hub powers /v1/tap and the dashboard WS; the dns cache backs the dashboard's
 // DNS view; the flow cache backs /v1/flows and WS replay-on-connect.
 func New(cfg config.Config, log zerolog.Logger, rec *reconciler.Reconciler, hub *tap.Hub,
-	cache *dnscache.Cache, flowCache *tap.FlowCache) *Server {
+	cache *dnscache.Cache, flowCache *tap.FlowCache, store *configsrc.Store) *Server {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.Use(gin.Recovery())
@@ -46,7 +47,7 @@ func New(cfg config.Config, log zerolog.Logger, rec *reconciler.Reconciler, hub 
 
 	engine.GET("/v1/tap", gin.WrapF(tap.Handler(hub, log)))
 
-	web.New(log, hub, rec, cache, cfg).Register(engine)
+	web.New(log, hub, rec, cache, cfg, store).Register(engine)
 
 	return &Server{
 		cfg:    cfg,

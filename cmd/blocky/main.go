@@ -39,7 +39,8 @@ func newRootCmd() *cobra.Command {
 }
 
 func newRunCmd() *cobra.Command {
-	return &cobra.Command{
+	var configFile string
+	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Start the blocky daemon",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -47,12 +48,17 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if configFile != "" {
+				cfg.ConfigFile = configFile
+			}
 			log := logging.New(cfg)
 			ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer cancel()
 			return daemon.Run(ctx, cfg, log)
 		},
 	}
+	cmd.Flags().StringVar(&configFile, "config", "", "YAML policy file (overrides $BLOCKY_CONFIG_FILE)")
+	return cmd
 }
 
 func newTapCmd() *cobra.Command {

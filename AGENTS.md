@@ -5,6 +5,7 @@
 - `*_templ.go` files are committed. The templ CLI is pinned as a `tool` in go.mod (`go tool templ`), so a Dependabot bump of `github.com/a-h/templ` needs `task gen:templ` in the same PR; stale output stops compiling (e.g. `undefined: templ.JoinURLErrs`). CI job `generated code` catches this.
 - Dependabot patch/minor PRs auto-merge without waiting for CI (owner decision). Breakage from a bump shows up on the next CI run on main.
 - bpf2go output (`internal/bpf/blockybpf_*_bpfel.{go,o}`) is gitignored: run `go generate ./...` before `go build`, `go vet` or golangci-lint, or `internal/bpf` fails to type-check.
+- No clang locally? For type-checking only, a gitignored `internal/bpf/blockybpf_<arch>_bpfel.go` stub declaring `blockyBPFObjects`, `loadBlockyBPFObjects` and the four `blockyBPF*T` key/value structs is enough for `go build`/`go vet`/unit tests. Never commit it.
 - `blocky.c` needs clang >= 18. Debian bookworm's clang-14 fails (the Dockerfile pulls clang-18 from apt.llvm.org); Ubuntu 24.04's default apt `clang` is 18 and works.
 - `internal/web/static/tailwind.css` is committed but built with the `latest` tailwind release, so it is not reproducible and CI does not drift-check it.
 
@@ -21,3 +22,13 @@
 ## Releases
 
 - Release Drafter keeps a draft `vX.Y.Z` release up to date from merged PRs; publishing it triggers `release.yml` (GHCR image). Version bump and category come from PR labels, which the autolabeler sets from conventional PR titles (not on fork PRs: label those by hand).
+
+## Config sources (`internal/configsrc`)
+
+- Policies are keyed by container *name*, not ID. The reconciler feeds Docker labels into the store (`DockerLabels.Set/Upsert/Remove`); that source doesn't talk to Docker itself.
+- Precedence is whole-object: docker › file › api › ui, no field merging. Change `configsrc.Precedence` and the README table together.
+- Every source except Docker labels is all-or-nothing on reload: one bad object keeps the previous snapshot. Docker labels stay per container (an invalid label still leaves that container unfiltered, as before).
+- Non-Docker sources reject `*.` wildcards because the kernel suffix matcher is a no-op; labels still accept them for backwards compatibility.
+- `Source.Watch` must return immediately (start a goroutine if needed): the store registers watchers before the first load so no change is missed.
+- Writes only go through `Store.Create/Update/Delete(actor, ...)`; ownership is checked there, so the dashboard and the API share the same rules.
+- Dashboard write routes have cross-site protection (`http.CrossOriginProtection`) but no authentication yet.

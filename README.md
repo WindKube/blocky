@@ -30,7 +30,8 @@ through a userspace proxy. An eBPF program is attached to each container's
 host-side veth and decides — per flow, in-kernel — whether the packet may
 leave the host.
 
-Policy is expressed entirely through Docker labels. The model is inspired by
+Policy is expressed through Docker labels, a YAML file, or the dashboard
+(see [Policy sources](#policy-sources)). The model is inspired by
 Cilium's FQDN policy, scaled down to fit a single-host Docker workflow.
 
 Typical use cases:
@@ -41,7 +42,7 @@ Typical use cases:
 
 ## Features
 
-- **Label-driven policy.** No sidecars, no daemon-set, no DSL. Three labels.
+- **Simple policy.** No sidecars, no daemon-set, no DSL: three Docker labels, or the same fields in a YAML file or the dashboard.
 - **TLS SNI allow-listing** on tcp/443 without TLS termination.
 - **L4 port allow-listing** for everything else.
 - **Observe-only mode** for discovery before lockdown.
@@ -52,7 +53,7 @@ Typical use cases:
 ## How it works
 
 Blocky watches the Docker event stream. For each container labelled
-`blocky.enabled=true`:
+`blocky.enabled=true`, or named by a policy in the YAML file or dashboard:
 
 1. The reconciler resolves the host-side end of the container's veth pair.
 2. A CO-RE eBPF program is attached on the egress hook (TCX where available,
@@ -141,6 +142,36 @@ are short-circuited by the connection-tracking map and don't re-emit.
 > but the kernel-side matcher is currently a no-op pending a hash-based
 > rewrite — see [Roadmap](#roadmap). Exact match works.
 
+## Policy sources
+
+A policy targets one container by name and has the same two fields as the
+labels. It can come from:
+
+| Source        | How                                                                 | Editable in the dashboard |
+| ------------- | ------------------------------------------------------------------- | ------------------------- |
+| Docker labels | the labels above                                                    | no                        |
+| YAML file     | `blocky run --config FILE` or `BLOCKY_CONFIG_FILE`; re-read every 2s | no                        |
+| Dashboard     | Rules page; stored in `$BLOCKY_DATA_DIR/ui-policies.json`           | yes                       |
+
+```yaml
+containers:
+  - container: web
+    allowed-https-domains: [www.google.com]
+    allowed-ports: [53, 443]
+  - container: scraper   # no rules: observe-only
+```
+
+If two sources define the same container name, the whole policy from the
+highest one wins: **Docker labels › YAML file › dashboard**. Fields are never
+merged; the losing policies are shown as shadowed on the Rules page. The
+dashboard refuses to create a policy for a name another source already
+defines, and can only edit or delete the policies it created.
+
+The YAML file and the dashboard are validated as a whole: an invalid entry
+(bad hostname or port, duplicate name, or a `*.` wildcard, which the kernel
+matcher doesn't enforce yet) rejects the edit and the previous policies stay
+in force. An invalid file at startup stops the daemon.
+
 ## Examples
 
 ```sh
@@ -222,7 +253,8 @@ resolved and what was connected to for the same container.
 
 ## Configuration
 
-All configuration is via environment variables.
+Daemon settings are environment variables. Policies are covered in
+[Policy sources](#policy-sources).
 
 | Variable                         | Default                       | Description                                  |
 | -------------------------------- | ----------------------------- | -------------------------------------------- |
@@ -233,6 +265,8 @@ All configuration is via environment variables.
 | `BLOCKY_MAX_RULES_PER_CONTAINER` | `16`                          | Cap on rules per container.                  |
 | `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity.            |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
+| `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
+| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Where dashboard-created policies are stored. |
 
 ## Building from source
 
@@ -249,7 +283,7 @@ Out of scope today, possibly later:
 - HTTP (port 80) Host-header inspection.
 - DNS proxy / IP learning for arbitrary FQDNs (Cilium-style).
 - Multi-host mode.
-- API-driven rule mutation (labels are currently the only source).
+- REST API for policy changes.
 - Hostnames longer than 31 bytes (constrained by the BPF stack-buffer cap).
 
 ## License

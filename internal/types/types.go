@@ -70,6 +70,7 @@ type Container struct {
 	Image     string    `json:"image,omitempty"`
 	HasPolicy bool      `json:"has_policy"`
 	Policy    Policy    `json:"policy"`
+	Origin    string    `json:"origin,omitempty"` // config source the policy came from
 	Ifindex   int       `json:"ifindex"`
 	Status    string    `json:"status"` // active|failed|skipped
 	CreatedAt time.Time `json:"created_at,omitempty"`

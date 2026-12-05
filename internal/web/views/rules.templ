@@ -4,19 +4,42 @@ import (
 	"fmt"
 	"strings"
 
-	"blocky/internal/types"
+	"blocky/internal/configsrc"
 )
 
 // RulesData is the payload for /rules.
 type RulesData struct {
-	Meta       PageMeta
-	Containers []types.Container
+	Meta    PageMeta
+	Entries []configsrc.Entry
+	// Status maps container name to the reconciler status of a running container.
+	Status   map[string]string
+	Writable bool
+	Notice   string
+	Error    string
 }
 
-// Rules is the read-only policy view. Containers are grouped one per card-row;
-// each row shows the exact / suffix / port lists for that container.
+const inputStyle = "background:var(--bg-sunken); border:1px solid var(--border); border-radius:6px; padding:6px 8px; color:inherit; font:inherit; min-width:0;"
+
+// Rules lists policy objects from every config source. Dashboard-owned
+// objects are editable; the rest show which source owns them.
 templ Rules(d RulesData) {
 	@Layout(d.Meta) {
+		if d.Error != "" {
+			<div class="card" style="margin-bottom:12px;"><div class="card__body"><span class="badge is-block">error</span> <span class="mono">{ d.Error }</span></div></div>
+		} else if d.Notice != "" {
+			<div class="card" style="margin-bottom:12px;"><div class="card__body"><span class="badge is-allow">ok</span> <span class="mono">{ d.Notice }</span></div></div>
+		}
+		if d.Writable {
+			<div class="card" style="margin-bottom:12px;">
+				<div class="card__head">
+					<div class="card__title"><span>New policy</span></div>
+					<span class="card__sub">stored by the dashboard · applies to the container with this name</span>
+				</div>
+				<div class="card__body">
+					@ruleForm("/rules", configsrc.Object{}, true)
+				</div>
+			</div>
+		}
 		<div class="card">
 			<div class="card__head">
 				<div class="card__title">
@@ -25,76 +48,138 @@ templ Rules(d RulesData) {
 					</svg>
 					<span>Policies</span>
 				</div>
-				<span class="card__sub">labels are the only source · read-only</span>
+				<span class="card__sub">precedence: docker labels › config file › api › dashboard</span>
 			</div>
-			if len(d.Containers) == 0 {
-				<div class="empty">No containers under policy.</div>
+			if len(d.Entries) == 0 {
+				<div class="empty">No policies defined.</div>
 			} else {
-				for _, c := range d.Containers {
-					@ruleGroup(c)
+				for _, e := range d.Entries {
+					@ruleGroup(e, d.Status)
 				}
 			}
 		</div>
 	}
 }
 
-templ ruleGroup(c types.Container) {
-	<div class="rule-group">
+templ ruleForm(action string, o configsrc.Object, withName bool) {
+	<form method="post" action={ templ.SafeURL(action) } style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+		if withName {
+			<input name="name" required placeholder="container name" style={ inputStyle }/>
+		}
+		<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, *.example.org" style={ inputStyle + "flex:2;" }/>
+		<input name="ports" value={ joinPorts(o.Ports) } placeholder="ports, e.g. 53, 443" style={ inputStyle + "flex:1;" }/>
+		<button type="submit" class="btn is-primary">Save</button>
+	</form>
+}
+
+templ ruleGroup(e configsrc.Entry, status map[string]string) {
+	<div class="rule-group" data-origin={ string(e.Origin) }>
 		<div class="rule-group__title">
-			<div style="display:flex; flex-direction:column; min-width:0;">
-				<span class="cont__name">{ c.Name }</span>
-				<span class="mono" style="color:var(--text-faint); font-size:11px;">{ shortIDForRules(c.ID) }</span>
-				<span class="mono" style="color:var(--text-muted); font-size:11px;">{ c.Image }</span>
+			<div style="display:flex; flex-direction:column; min-width:0; gap:2px;">
+				<span class="cont__name">{ e.Name }</span>
+				<span>
+					<span class="badge is-muted">{ originLabel(e.Origin) }</span>
+					if !e.Active() {
+						<span class="badge is-muted">shadowed by { originLabel(e.ShadowedBy) }</span>
+					} else if s, ok := status[e.Name]; ok {
+						<span class={ "badge", statusBadge(s) }>{ s }</span>
+					} else {
+						<span class="badge is-muted">no running container</span>
+					}
+				</span>
 			</div>
 		</div>
 		<div class="rule-group__lists">
-			if len(c.Policy.Exact) > 0 {
+			if e.Error != "" {
 				<div class="rule-group__row">
-					<span class="k">exact</span>
+					<span class="k">error</span>
+					<div class="vs"><span class="badge is-block">{ e.Error }</span></div>
+				</div>
+			}
+			if len(e.Domains) > 0 {
+				<div class="rule-group__row">
+					<span class="k">domains</span>
 					<div class="vs">
-						for _, e := range c.Policy.Exact {
-							<span class="label-chip mono"><span class="v">{ e }</span></span>
+						for _, d := range e.Domains {
+							<span class="label-chip mono"><span class="v">{ d }</span></span>
 						}
 					</div>
 				</div>
 			}
-			if len(c.Policy.Suffix) > 0 {
-				<div class="rule-group__row">
-					<span class="k">suffix</span>
-					<div class="vs">
-						for _, s := range c.Policy.Suffix {
-							<span class="label-chip mono"><span class="v">{ "*." + strings.TrimPrefix(s, ".") }</span></span>
-						}
-					</div>
-				</div>
-			}
-			if len(c.Policy.Ports) > 0 {
+			if len(e.Ports) > 0 {
 				<div class="rule-group__row">
 					<span class="k">ports</span>
 					<div class="vs">
-						for _, p := range c.Policy.Ports {
+						for _, p := range e.Ports {
 							<span class="label-chip mono"><span class="v">{ fmt.Sprintf("%d", p) }</span></span>
 						}
 					</div>
 				</div>
 			}
-			if len(c.Policy.Exact)+len(c.Policy.Suffix)+len(c.Policy.Ports) == 0 {
-				if c.Policy.Observe {
-					<div class="rule-group__row">
-						<span class="k">mode</span>
-						<div class="vs"><span class="badge is-info">observe-only · all traffic allowed and emitted</span></div>
+			if len(e.Domains)+len(e.Ports) == 0 && e.Error == "" {
+				<div class="rule-group__row">
+					<span class="k">mode</span>
+					<div class="vs"><span class="badge is-info">observe-only · all traffic allowed and emitted</span></div>
+				</div>
+			}
+			if e.Writable && e.Origin == configsrc.OriginUI {
+				<div class="rule-group__row">
+					<span class="k">edit</span>
+					<div class="vs" style="flex-direction:column; align-items:stretch; gap:6px;">
+						@ruleForm("/rules/"+e.Name, e.Object, false)
+						<form method="post" action={ templ.SafeURL("/rules/" + e.Name + "/delete") }>
+							<button type="submit" class="btn">Delete</button>
+						</form>
 					</div>
-				} else {
-					<div class="rule-group__row"><span class="k">empty</span><span class="muted">no rules</span></div>
-				}
+				</div>
+			} else {
+				<div class="rule-group__row">
+					<span class="k">read-only</span>
+					<span class="muted">{ readOnlyReason(e.Object) }</span>
+				</div>
 			}
 		</div>
 	</div>
 }
 
-func shortIDForRules(id string) string {
-	if len(id) >= 12 {
-		return id[:12]
+func originLabel(o configsrc.Origin) string {
+	switch o {
+	case configsrc.OriginDocker:
+		return "docker labels"
+	case configsrc.OriginFile:
+		return "config file"
+	case configsrc.OriginAPI:
+		return "api"
+	case configsrc.OriginUI:
+		return "dashboard"
 	}
-	return id
+	return string(o)
+}
+
+func readOnlyReason(o configsrc.Object) string {
+	switch o.Origin {
+	case configsrc.OriginDocker:
+		return "defined by labels on container " + o.Ref + "; change the labels and recreate the container"
+	case configsrc.OriginFile:
+		return "defined in " + o.Ref + "; edit the file to change it"
+	}
+	return "owned by " + originLabel(o.Origin) + "; change it there"
+}
+
+func statusBadge(s string) string {
+	switch {
+	case s == "active":
+		return "is-allow"
+	case strings.HasPrefix(s, "failed"):
+		return "is-block"
+	}
+	return "is-muted"
+}
+
+func joinPorts(ps []int) string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = fmt.Sprintf("%d", p)
+	}
+	return strings.Join(out, ", ")
 }

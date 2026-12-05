@@ -13,8 +13,7 @@ type SettingsData struct {
 }
 
 // Settings is the read-only configuration view. Values come from the
-// environment (config.Config); no write surface — labels are the only source
-// of policy and core daemon flags ship as env vars.
+// environment (config.Config); policies are managed on the Rules page.
 templ Settings(d SettingsData) {
 	@Layout(d.Meta) {
 		<div class="card">
@@ -37,6 +36,8 @@ templ Settings(d SettingsData) {
 				@kv("BLOCKY_CT_MAP_SIZE", fmt.Sprintf("%d", d.Cfg.CTMapSize))
 				@kv("BLOCKY_DNS_CACHE_PER_CONTAINER", fmt.Sprintf("%d", d.Cfg.DNSCachePerContainer))
 				@kv("BLOCKY_FLOW_CACHE_SIZE", fmt.Sprintf("%d", d.Cfg.FlowCacheSize))
+				@kv("BLOCKY_CONFIG_FILE", d.Cfg.ConfigFile)
+				@kv("BLOCKY_DATA_DIR", d.Cfg.DataDir)
 			</dl>
 		</div>
 	}

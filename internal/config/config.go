@@ -21,6 +21,10 @@ type Config struct {
 	// /v1/flows endpoint and dashboard WS replay read from it; at 5000
 	// entries memory cost is roughly 1.3 MB.
 	FlowCacheSize int `env:"BLOCKY_FLOW_CACHE_SIZE" envDefault:"5000"`
+	// ConfigFile is an optional YAML policy file, polled for changes.
+	ConfigFile string `env:"BLOCKY_CONFIG_FILE"`
+	// DataDir holds state blocky writes itself, e.g. dashboard-created policies.
+	DataDir string `env:"BLOCKY_DATA_DIR" envDefault:"/var/lib/blocky"`
 }
 
 // Load parses configuration from the environment and validates basic invariants.

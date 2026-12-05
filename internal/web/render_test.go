@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"blocky/internal/config"
+	"blocky/internal/configsrc"
 	"blocky/internal/tap"
 	"blocky/internal/types"
 	"blocky/internal/web/views"
@@ -79,19 +80,19 @@ func TestRenderPages(t *testing.T) {
 				}))
 			},
 			mustContain: []string{
-				"Blocky",                       // brand
-				"Overview",                     // header title
-				"Total Connections",            // kpi label
-				"1,024",                        // formatted total
-				"Allow vs Block",               // donut card
-				"Containers",                   // container list
-				"Recent traffic",               // recent traffic card
-				"Top destinations",             // top dest card
-				"api-gateway",                  // joined container
-				"nginx:1.27-alpine",            // image cell
-				`data-view="dashboard"`,          // chart mount (excludes DNS)
+				"Blocky",                          // brand
+				"Overview",                        // header title
+				"Total Connections",               // kpi label
+				"1,024",                           // formatted total
+				"Allow vs Block",                  // donut card
+				"Containers",                      // container list
+				"Recent traffic",                  // recent traffic card
+				"Top destinations",                // top dest card
+				"api-gateway",                     // joined container
+				"nginx:1.27-alpine",               // image cell
+				`data-view="dashboard"`,           // chart mount (excludes DNS)
 				`ws-connect="/ws?view=dashboard"`, // ws subscription
-				`hx-get="/overview?range=`,      // poll trigger (range carried in QS)
+				`hx-get="/overview?range=`,        // poll trigger (range carried in QS)
 			},
 		},
 		{
@@ -116,11 +117,21 @@ func TestRenderPages(t *testing.T) {
 			name: "Rules",
 			render: func() []byte {
 				return renderToBytes(t, views.Rules(views.RulesData{
-					Meta:       views.PageMeta{View: "rules", Title: "Rules", Range: "1h"},
-					Containers: containers,
+					Meta: views.PageMeta{View: "rules", Title: "Rules", Range: "1h"},
+					Entries: []configsrc.Entry{
+						{Object: configsrc.Object{Name: "api-gateway", Domains: []string{"api.stripe.com", "*.amazonaws.com"},
+							Origin: configsrc.OriginDocker, Ref: "abc123"}},
+						{Object: configsrc.Object{Name: "api-gateway", Ports: []int{443}, Origin: configsrc.OriginUI},
+							ShadowedBy: configsrc.OriginDocker, Writable: true},
+						{Object: configsrc.Object{Name: "worker", Origin: configsrc.OriginFile, Ref: "/etc/blocky.yaml"}},
+					},
+					Status:   map[string]string{"api-gateway": "active"},
+					Writable: true,
 				}))
 			},
-			mustContain: []string{"Rules", "api-gateway", "api.stripe.com", "*.amazonaws.com"},
+			mustContain: []string{"Rules", "api-gateway", "api.stripe.com", "*.amazonaws.com",
+				"New policy", "docker labels", "shadowed by docker labels", `action="/rules/api-gateway/delete"`,
+				"defined in /etc/blocky.yaml", "observe-only", "no running container"},
 		},
 		{
 			name: "Settings",
