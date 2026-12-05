@@ -86,6 +86,7 @@
 - The YAML file is polled every 2s; rewrite it in place (`os.WriteFile`) so the bind mount keeps seeing it.
 - playwright-go's module path is now `github.com/mxschmitt/playwright-go` (the playwright-community path fails with a module path mismatch). Only the driver is installed; the browser is `chromedp/headless-shell` reached with `ConnectOverCDP`, so the host needs no browser or GTK libs.
 - Playwright `Fill` sends no key events: filters must trigger on `input`/`change`, not `keyup`.
+- A `<select>` nested in its `<label>` gets the selected option in its accessible name ("Container all"), so `GetByLabel(..., Exact)` misses it: use `for`/`id`.
 - gorilla/websocket: once a read deadline expires the conn is dead, so a "nothing else arrives" read must be the last read.
 - The curl image's busybox `nslookup` rejects `-retry=0`; `-timeout=2 -retry=1` fails in 2s. Docker `--network host`/`none` clients cover the pause/skip paths: no veth there.
 

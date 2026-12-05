@@ -62,7 +62,7 @@ func Map(d MapData) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\"><div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><span>Connections</span></div><span class=\"card__sub\" id=\"map-status\" aria-live=\"polite\"></span></div><form id=\"map-filters\" class=\"map-filters\"><label><span class=\"map-filters__label\">Container</span> <select name=\"container\" class=\"btn\"><option value=\"\">all</option> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\"><div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><span>Connections</span></div><span class=\"card__sub\" id=\"map-status\" aria-live=\"polite\"></span></div><form id=\"map-filters\" class=\"map-filters\"><div><label for=\"map-container\" class=\"map-filters__label\">Container</label> <select id=\"map-container\" name=\"container\" class=\"btn\"><option value=\"\">all</option> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -98,7 +98,7 @@ func Map(d MapData) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "</select></label><fieldset><legend class=\"map-filters__label\">Verdict</legend> <label><input type=\"checkbox\" name=\"verdict\" value=\"allow\" checked> allow</label> <label><input type=\"checkbox\" name=\"verdict\" value=\"drop\" checked> drop</label></fieldset><fieldset><legend class=\"map-filters__label\">Destinations</legend> <label><input type=\"checkbox\" name=\"ip\" checked> IP only</label> <label><input type=\"checkbox\" name=\"dns\"> DNS resolvers</label></fieldset></form><div class=\"map-body\"><div id=\"map\" class=\"map-canvas\" data-range=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "</select></div><fieldset><legend class=\"map-filters__label\">Verdict</legend> <label><input type=\"checkbox\" name=\"verdict\" value=\"allow\" checked> allow</label> <label><input type=\"checkbox\" name=\"verdict\" value=\"drop\" checked> drop</label></fieldset><fieldset><legend class=\"map-filters__label\">Destinations</legend> <label><input type=\"checkbox\" name=\"ip\" checked> IP only</label> <label><input type=\"checkbox\" name=\"dns\"> DNS resolvers</label></fieldset></form><div class=\"map-body\"><div id=\"map\" class=\"map-canvas\" data-range=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

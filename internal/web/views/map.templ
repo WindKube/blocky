@@ -20,15 +20,15 @@ templ Map(d MapData) {
 				<span class="card__sub" id="map-status" aria-live="polite"></span>
 			</div>
 			<form id="map-filters" class="map-filters">
-				<label>
-					<span class="map-filters__label">Container</span>
-					<select name="container" class="btn">
+				<div>
+					<label for="map-container" class="map-filters__label">Container</label>
+					<select id="map-container" name="container" class="btn">
 						<option value="">all</option>
 						for _, c := range d.Containers {
 							<option value={ c }>{ c }</option>
 						}
 					</select>
-				</label>
+				</div>
 				<fieldset>
 					<legend class="map-filters__label">Verdict</legend>
 					<label><input type="checkbox" name="verdict" value="allow" checked/> allow</label>
