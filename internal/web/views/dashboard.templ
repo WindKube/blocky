@@ -33,7 +33,7 @@ templ Dashboard(d DashboardData) {
 			style="display:flex; flex-direction:column; gap:18px;"
 		>
 			<!-- Hidden polling trigger; /overview returns only OOB swap fragments. -->
-			<span id="overview-poll" hx-get={ "/overview?range=" + d.Meta.Range } hx-trigger="load delay:10s, every 10s" hx-swap="none"></span>
+			<span id="overview-poll" hx-get={ "/overview?range=" + d.Meta.Range } hx-trigger="every 10s [!document.hidden]" hx-swap="none"></span>
 
 			<div id="kpis-frag">
 				@components.KpiRow(d.Agg.Totals)
@@ -58,7 +58,7 @@ templ Dashboard(d DashboardData) {
 							</select>
 						</label>
 					</div>
-					<div id="chart" data-view="dashboard" data-range={ d.Meta.Range } class="chart-mount"></div>
+					<div id="chart" data-view="dashboard" data-range={ d.Meta.Range } class="chart-mount" role="img" aria-label="Flows over time"></div>
 				</div>
 				<div class="card">
 					<div class="card__head">
@@ -104,7 +104,7 @@ templ Dashboard(d DashboardData) {
 						</div>
 						<span class="card__sub">SNI / Host · all containers</span>
 						<div class="spacer" style="flex:1"></div>
-						<button id="flow-pause" class="btn mono" style="font-size:10.5px;" onclick="window.__blockyTogglePause && window.__blockyTogglePause()" title="Pause / resume live row updates">PAUSE</button>
+						<button type="button" id="flow-pause" class="btn mono" style="font-size:10.5px;" aria-pressed="false" onclick="window.__blockyTogglePause && window.__blockyTogglePause()" title="Pause / resume live row updates">PAUSE</button>
 					</div>
 					@components.FlowTable()
 				</div>

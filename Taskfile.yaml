@@ -118,10 +118,9 @@ tasks:
       - sudo -E env "PATH=$(dirname $(readlink -f $(which go))):$PATH" go test -tags 'integration' -count=1 ./internal/bpf/...
 
   e2e:
-    desc: Run end-to-end tests with testcontainers (needs docker)
-    deps: [build]
+    desc: Run end-to-end tests (rootful docker; builds the image unless $BLOCKY_E2E_IMAGE is set)
     cmds:
-      - go test -count=1 -timeout 5m ./e2e/...
+      - go test -tags e2e -count=1 -timeout 25m -v ./e2e/...
 
   clean:
     desc: Remove build artifacts

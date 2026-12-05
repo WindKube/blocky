@@ -1,167 +1,276 @@
-//go:build chromedp_e2e
+//go:build e2e
 
-// Package e2e_test's chromedp-driven dashboard tests verify the live HTML +
-// chart rendering paths that the plain JSON e2e tests can't observe.
-//
-// Gate behind a build tag so the default test target stays fast and lean —
-// these tests need a chromium binary and pull in the chromedp dependency tree.
-// Run them with:
-//
-//	go get github.com/chromedp/chromedp
-//	go test -tags chromedp_e2e -count=1 ./e2e/...
 package e2e_test
 
 import (
-	"context"
-	"os/exec"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"blocky/e2e/helpers"
-	"github.com/chromedp/chromedp"
+	"blocky/internal/types"
+	pw "github.com/mxschmitt/playwright-go"
 )
 
-// skipIfNoChromium fails fast (via t.Skip) when no chromium-class binary is on
-// PATH — chromedp would otherwise spin trying to launch a non-existent
-// browser. Keeping the check here avoids polluting helpers.daemon when
-// chromedp is opt-in.
-func skipIfNoChromium(t *testing.T) {
+var expectPW = pw.NewPlaywrightAssertions(15000)
+
+func must(t *testing.T, err error) {
 	t.Helper()
-	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "chrome"} {
-		if _, err := exec.LookPath(name); err == nil {
-			return
-		}
-	}
-	t.Skip("no chromium/chrome binary on PATH; install one to run dashboard e2e tests")
-}
-
-// TestDashboardRendersRowsChartAndName covers bugs #2, #3, #4, and #5 of the
-// improvements pass: it asserts rows render as actual <tr> children of
-// #flow-rows (parsing fix), that they stack vertically (CSS sanity), that the
-// chart picks up data series after rows arrive (observer + redraw working),
-// and that the Name column carries the DNS-enriched hostname (decorate path).
-func TestDashboardRendersRowsChartAndName(t *testing.T) {
-	skipIfNotLinux(t)
-	helpers.CheckSudoNoPassword(t)
-	skipIfNoChromium(t)
-	helpers.StartDaemon(t, apiAddr)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	c := helpers.StartCurlContainer(ctx, t, "blocky-e2e-dashboard", helpers.CurlOptions{
-		Ports:   "53,443",
-		Domains: "www.google.com",
-		DNS:     []string{"8.8.8.8", "1.1.1.1"},
-	})
-
-	cctx, ccancel := chromedp.NewContext(ctx)
-	defer ccancel()
-
-	if err := chromedp.Run(cctx,
-		chromedp.Navigate("http://"+apiAddr+"/"),
-		chromedp.WaitVisible("#flow-rows", chromedp.ByID),
-		chromedp.Sleep(500*time.Millisecond),
-	); err != nil {
-		t.Fatalf("navigate: %v", err)
-	}
-
-	_, _ = helpers.Curl(ctx, c, "https://www.google.com")
-	_, _ = helpers.Curl(ctx, c, "https://www.bing.com")
-
-	// Poll for ≥ 2 <tr> direct children of #flow-rows. If HTMX dropped the
-	// <tr> wrapper (the bug this test catches) the selector returns 0 forever.
-	var rowCount int
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		_ = chromedp.Run(cctx, chromedp.Evaluate(
-			`document.querySelectorAll('#flow-rows > tr').length`, &rowCount))
-		if rowCount >= 2 {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if rowCount < 2 {
-		t.Fatalf("rows: got %d, want ≥2 (HTMX <tr> parsing regressed?)", rowCount)
-	}
-
-	// Stacking sanity: first two rows must have different top offsets.
-	var stacked bool
-	if err := chromedp.Run(cctx, chromedp.Evaluate(`(() => {
-		const rs = document.querySelectorAll('#flow-rows > tr');
-		if (rs.length < 2) return false;
-		return Math.abs(rs[0].getBoundingClientRect().top -
-			rs[1].getBoundingClientRect().top) > 0;
-	})()`, &stacked)); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !stacked {
-		t.Fatal("rows do not stack vertically — CSS or layout regression")
-	}
+}
 
-	// uPlot creates one .u-series legend row per series; with traffic the chart
-	// should have ≥2 (time axis + ≥1 group).
-	var seriesCount int
-	_ = chromedp.Run(cctx, chromedp.Evaluate(
-		`document.querySelectorAll('.u-legend .u-series').length`, &seriesCount))
-	if seriesCount < 2 {
-		t.Fatalf("uPlot series: got %d, want ≥2 (time + ≥1 data group)", seriesCount)
-	}
+func expectVisible(l pw.Locator) error { return expectPW.Locator(l).ToBeVisible() }
 
-	// Name column carries DNS-enriched hostname. Columns after the split are
-	// (0)time, (1)container, (2)verdict, (3)proto, (4)src-ip, (5)src-port,
-	// (6)dst-ip, (7)dst-port, (8)name, (9)reason — see flow_row.templ.
-	var sawName bool
-	_ = chromedp.Run(cctx, chromedp.Evaluate(`(() => {
-		const rs = document.querySelectorAll('#flow-rows > tr');
-		for (const r of rs) {
-			const tds = r.querySelectorAll('td');
-			if (tds.length >= 9 && tds[8].textContent.includes('www.google.com')) return true;
-		}
-		return false;
-	})()`, &sawName))
-	if !sawName {
-		t.Fatal("no row with Name=www.google.com — DNS enrichment regressed in UI path")
+func newPage(t *testing.T, b pw.Browser) pw.Page {
+	t.Helper()
+	ctx, err := b.NewContext()
+	must(t, err)
+	t.Cleanup(func() { _ = ctx.Close() })
+	page, err := ctx.NewPage()
+	must(t, err)
+	return page
+}
+
+func goTo(t *testing.T, page pw.Page, u string) {
+	t.Helper()
+	if _, err := page.Goto(u); err != nil {
+		t.Fatalf("goto %s: %v", u, err)
 	}
 }
 
-// TestDashboardReplaysHistoryOnConnect ensures the flow-cache snapshot is
-// replayed to a new WS subscriber. We generate traffic first, THEN navigate;
-// rows from before navigation should be present immediately after the WS
-// connects.
-func TestDashboardReplaysHistoryOnConnect(t *testing.T) {
-	skipIfNotLinux(t)
-	helpers.CheckSudoNoPassword(t)
-	skipIfNoChromium(t)
-	helpers.StartDaemon(t, apiAddr)
+// pageProblems collects what a page should never do: script errors, failed
+// requests and requests to other hosts.
+type pageProblems struct {
+	mu   sync.Mutex
+	list []string
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	c := helpers.StartCurlContainer(ctx, t, "blocky-e2e-replay", helpers.CurlOptions{
-		Ports: "53,443",
-		DNS:   []string{"8.8.8.8", "1.1.1.1"},
+func (p *pageProblems) add(s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.list = append(p.list, s)
+}
+
+func watch(page pw.Page, origin string) *pageProblems {
+	p := &pageProblems{}
+	page.On("pageerror", func(err error) { p.add("page error: " + err.Error()) })
+	page.On("console", func(m pw.ConsoleMessage) {
+		if m.Type() == "error" {
+			p.add("console error: " + m.Text())
+		}
+	})
+	page.On("request", func(r pw.Request) {
+		if !strings.HasPrefix(r.URL(), origin) && !strings.HasPrefix(r.URL(), "data:") {
+			p.add("off-site request: " + r.URL())
+		}
+	})
+	page.On("requestfailed", func(r pw.Request) {
+		// Navigating away aborts in-flight polls.
+		if f := r.Failure(); f != nil && !strings.Contains(f.Error(), "ERR_ABORTED") {
+			p.add("failed request: " + r.URL() + ": " + f.Error())
+		}
+	})
+	page.On("response", func(r pw.Response) {
+		u, _ := url.Parse(r.URL())
+		if strings.HasPrefix(u.Path, "/static/") && !strings.Contains(r.Headers()["cache-control"], "immutable") {
+			p.add("static asset not cacheable: " + r.URL())
+		}
+	})
+	return p
+}
+
+func TestDashboard(t *testing.T) {
+	p := helpers.StartPeers(t)
+	web := helpers.StartClient(t, p, "blocky-e2e-web", labels("ports", "53,443", "https-domains", allowed))
+	d := helpers.StartDaemon(t, helpers.Options{Config: `containers:
+  - container: blocky-e2e-from-file
+    allowed-ports: [5432]
+`})
+	wantStatus(t, d, http.MethodPut, "/api/v1/policies/blocky-e2e-from-api", `{"allowed_ports":[443]}`, http.StatusCreated)
+	d.WaitContainer(t, web.Name, active("docker"))
+	traffic := func() {
+		web.HTTPS(t, allowed, false)
+		web.HTTPS(t, blocked, false)
+	}
+	traffic()
+	d.WaitFlow(t, "web drop", flow(web.Name, types.VerdictDrop, types.ReasonSNIBlocked, named(blocked)))
+
+	page := newPage(t, helpers.StartBrowser(t))
+	problems := watch(page, d.URL)
+	rows := page.Locator("#flow-rows tr")
+	webRows := page.Locator("#flow-rows tr[data-container='" + web.Name + "']")
+
+	t.Run("navigation and page basics", func(t *testing.T) {
+		goTo(t, page, d.URL+"/")
+		for _, nav := range []struct{ link, title string }{
+			{"Containers", "Containers"}, {"Live traffic", "Live traffic"}, {"DNS", "DNS"},
+			{"Rules", "Rules"}, {"Settings", "Settings"}, {"Dashboard", "Overview"},
+		} {
+			link := page.GetByRole("navigation", pw.PageGetByRoleOptions{Name: "Main"}).
+				GetByRole("link", pw.LocatorGetByRoleOptions{Name: regexp.MustCompile("^" + nav.link)})
+			must(t, link.Click())
+			must(t, expectPW.Locator(page.Locator("h1")).ToHaveText(nav.title))
+			must(t, expectPW.Locator(link).ToHaveAttribute("aria-current", "page"))
+			unlabelled, err := page.Evaluate(`() => [...document.querySelectorAll('input:not([type=hidden]), select, textarea')]
+				.filter(e => !e.labels.length && !e.getAttribute('aria-label')).map(e => e.outerHTML)`)
+			must(t, err)
+			if l := unlabelled.([]any); len(l) > 0 {
+				t.Errorf("%s: form controls without a label: %v", nav.title, l)
+			}
+		}
 	})
 
-	// Generate several flows before opening the dashboard.
-	for i := 0; i < 5; i++ {
-		_, _ = helpers.Curl(ctx, c, "https://www.google.com")
-	}
-	time.Sleep(time.Second) // let the hub publish + cache all events
+	t.Run("overview", func(t *testing.T) {
+		goTo(t, page, d.URL+"/?range=5m")
+		must(t, expectPW.Locator(webRows.Filter(pw.LocatorFilterOptions{HasText: blocked})).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#flow-rows")).Not().ToContainText(":53"))
+		must(t, expectPW.Locator(page.Locator("#containers-frag")).ToContainText(web.Name))
+		must(t, expectPW.Locator(page.Locator("#top-dest-frag")).ToContainText(allowed))
+		must(t, expectPW.Locator(page.Locator("#chart .u-legend")).ToContainText(web.Name))
 
-	cctx, ccancel := chromedp.NewContext(ctx)
-	defer ccancel()
+		_, err := page.Locator("#chart-group").SelectOption(pw.SelectOptionValues{Values: &[]string{"verdict"}})
+		must(t, err)
+		must(t, expectPW.Locator(page.Locator("#chart .u-legend")).ToContainText("drop"))
 
-	if err := chromedp.Run(cctx,
-		chromedp.Navigate("http://"+apiAddr+"/"),
-		chromedp.WaitVisible("#flow-rows", chromedp.ByID),
-		chromedp.Sleep(2*time.Second), // give WS handshake + replay loop time
-	); err != nil {
-		t.Fatalf("navigate: %v", err)
-	}
+		// The KPI poll picks up new traffic.
+		before, err := page.Locator("#donut-sub").TextContent()
+		must(t, err)
+		traffic()
+		must(t, expectPW.Locator(page.Locator("#donut-sub")).Not().ToHaveText(before))
 
-	var rowCount int
-	_ = chromedp.Run(cctx, chromedp.Evaluate(
-		`document.querySelectorAll('#flow-rows > tr').length`, &rowCount))
-	if rowCount < 3 {
-		t.Fatalf("rows after replay: got %d, want ≥3 (cache replay regressed?)", rowCount)
+		must(t, page.GetByRole("navigation", pw.PageGetByRoleOptions{Name: "Time range"}).
+			GetByRole("link", pw.LocatorGetByRoleOptions{Name: "15m"}).Click())
+		must(t, expectPW.Page(page).ToHaveURL(regexp.MustCompile(`\?range=15m$`)))
+		must(t, expectPW.Locator(page.Locator("[aria-current=true]")).ToHaveText("15m"))
+	})
+
+	t.Run("pause and resume", func(t *testing.T) {
+		goTo(t, page, d.URL+"/traffic")
+		must(t, expectPW.Locator(rows).Not().ToHaveCount(0))
+		pause := page.Locator("#flow-pause")
+		must(t, pause.Click())
+		must(t, expectPW.Locator(pause).ToHaveAttribute("aria-pressed", "true"))
+		n, err := rows.Count()
+		must(t, err)
+		traffic()
+		time.Sleep(2 * time.Second)
+		must(t, expectPW.Locator(rows).ToHaveCount(n))
+		must(t, pause.Click())
+		traffic()
+		must(t, expectPW.Locator(rows).Not().ToHaveCount(n))
+
+		// A filter change while paused resumes and shows the replayed rows.
+		must(t, pause.Click())
+		must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(web.Name))
+		must(t, expectPW.Locator(pause).ToHaveText("PAUSE"))
+		must(t, expectPW.Locator(pause).ToHaveAttribute("aria-pressed", "false"))
+		must(t, expectPW.Locator(webRows).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#flow-rows tr:not([data-container='"+web.Name+"'])")).ToHaveCount(0))
+	})
+
+	t.Run("live traffic filters", func(t *testing.T) {
+		exact := pw.PageGetByLabelOptions{Exact: pw.Bool(true)}
+		goTo(t, page, d.URL+"/traffic")
+		must(t, expectPW.Locator(page.Locator("#flow-rows tr[data-verdict=allow]")).Not().ToHaveCount(0))
+		must(t, page.GetByLabel("drop", exact).Check())
+		must(t, expectPW.Locator(page.Locator("#flow-rows tr[data-verdict=allow]")).ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#flow-rows tr[data-verdict=drop]")).Not().ToHaveCount(0))
+		must(t, page.GetByLabel("drop", exact).Uncheck())
+		must(t, page.GetByLabel("Container", exact).Fill("no-such-container"))
+		must(t, expectPW.Locator(rows).ToHaveCount(0))
+		must(t, page.GetByLabel("Container", exact).Fill(""))
+		must(t, page.GetByLabel("Name", exact).Fill(blocked))
+		must(t, expectPW.Locator(rows).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(rows.Filter(pw.LocatorFilterOptions{HasNotText: blocked})).ToHaveCount(0))
+	})
+
+	t.Run("dns", func(t *testing.T) {
+		goTo(t, page, d.URL+"/dns")
+		must(t, expectPW.Locator(rows).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(rows.Filter(pw.LocatorFilterOptions{HasNotText: ":53"})).ToHaveCount(0))
+		cache := page.Locator("#cache-tbody")
+		// Keyed by IP: both names share the target's IP, the last one wins.
+		must(t, expectPW.Locator(cache).ToContainText(regexp.MustCompile(`(allowed|blocked)\.test`)))
+		must(t, expectPW.Locator(cache).ToContainText(p.TargetIP))
+		must(t, expectPW.Locator(cache).ToContainText(web.Name))
+	})
+
+	t.Run("containers", func(t *testing.T) {
+		goTo(t, page, d.URL+"/containers")
+		must(t, expectPW.Locator(page.Locator("#containers-tbody")).ToContainText(web.Name))
+		tabs := page.GetByRole("navigation", pw.PageGetByRoleOptions{Name: "Status filter"})
+		must(t, tabs.GetByRole("link", pw.LocatorGetByRoleOptions{Name: "active"}).Click())
+		must(t, expectPW.Page(page).ToHaveURL(regexp.MustCompile(`status=active`)))
+		must(t, expectPW.Locator(page.Locator("#containers-tbody")).ToContainText(web.Name))
+		must(t, tabs.GetByRole("link", pw.LocatorGetByRoleOptions{Name: "skipped"}).Click())
+		must(t, expectPW.Locator(page.Locator("#containers-tbody")).Not().ToContainText(web.Name))
+	})
+
+	t.Run("rules", func(t *testing.T) {
+		goTo(t, page, d.URL+"/rules")
+		group := func(name string) pw.Locator {
+			return page.Locator(".rule-group").Filter(pw.LocatorFilterOptions{Has: page.Locator(".cont__name", pw.PageLocatorOptions{HasText: regexp.MustCompile("^" + name + "$")})})
+		}
+		must(t, expectPW.Locator(group("blocky-e2e-from-file")).ToContainText("edit the file to change it"))
+		must(t, expectPW.Locator(group(web.Name)).ToContainText("change the labels"))
+		must(t, expectVisible(group("blocky-e2e-from-api").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"})))
+
+		newForm := page.Locator("form[action='/rules']")
+		must(t, newForm.GetByLabel("Container name").Fill("blocky-e2e-new"))
+		must(t, newForm.GetByLabel("Allowed ports").Fill("443, http"))
+		must(t, newForm.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
+		must(t, expectVisible(page.GetByText(`port "http" is not a number`)))
+
+		must(t, newForm.GetByLabel("Container name").Fill("blocky-e2e-new"))
+		must(t, newForm.GetByLabel("Allowed ports").Fill("443"))
+		must(t, newForm.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
+		must(t, expectVisible(page.GetByText("blocky-e2e-new created")))
+		must(t, expectPW.Locator(group("blocky-e2e-new")).ToContainText("dashboard"))
+		if pol := getPolicy(t, d, "/api/v1/policies/blocky-e2e-new"); pol.Origin != "ui" {
+			t.Fatalf("created in the dashboard: %+v", pol)
+		}
+
+		must(t, group("blocky-e2e-new").GetByLabel("Allowed ports").Fill("8080"))
+		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
+		must(t, expectVisible(page.GetByText("blocky-e2e-new updated")))
+		must(t, expectPW.Locator(group("blocky-e2e-new").Locator(".label-chip")).ToHaveText("8080"))
+
+		page.Once("dialog", func(d pw.Dialog) { _ = d.Accept() })
+		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Delete"}).Click())
+		must(t, expectVisible(page.GetByText("blocky-e2e-new deleted")))
+		must(t, expectPW.Locator(group("blocky-e2e-new")).ToHaveCount(0))
+	})
+
+	t.Run("settings and theme", func(t *testing.T) {
+		goTo(t, page, d.URL+"/settings")
+		must(t, expectPW.Locator(page.Locator("dl.kv")).ToContainText("/etc/blocky/blocky.yaml"))
+		must(t, expectPW.Locator(page.GetByRole("button", pw.PageGetByRoleOptions{Name: regexp.MustCompile("^Sign out")})).ToHaveCount(0))
+		must(t, page.GetByRole("button", pw.PageGetByRoleOptions{Name: "Toggle theme"}).Click())
+		must(t, expectPW.Locator(page.Locator("html")).ToHaveAttribute("data-theme", "light"))
+		_, err := page.Reload()
+		must(t, err)
+		must(t, expectPW.Locator(page.Locator("html")).ToHaveAttribute("data-theme", "light"))
+	})
+
+	t.Run("export", func(t *testing.T) {
+		resp, err := page.Request().Get(d.URL + "/api/v1/flows")
+		must(t, err)
+		body, err := resp.Text()
+		must(t, err)
+		if resp.Status() != http.StatusOK || !strings.Contains(body, web.Name) {
+			t.Fatalf("export: %d %.200s", resp.Status(), body)
+		}
+	})
+
+	problems.mu.Lock()
+	defer problems.mu.Unlock()
+	for _, p := range problems.list {
+		t.Error(p)
 	}
 }

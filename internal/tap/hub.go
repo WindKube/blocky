@@ -118,6 +118,17 @@ func (h *Hub) SubscribeWithSnapshot(f SubscriberFilter) (sub *Subscriber, snapsh
 	return sub, snapshot, snapshotMaxSeq
 }
 
+// Recent returns the flow cache (oldest first) as of the last broadcast
+// event, so a subscriber can skip channel events with Seq ≤ the last one.
+func (h *Hub) Recent() []types.FlowEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.flowCache == nil {
+		return nil
+	}
+	return h.flowCache.Snapshot()
+}
+
 // Unsubscribe removes a subscriber and closes its channel.
 func (h *Hub) Unsubscribe(s *Subscriber) {
 	h.mu.Lock()

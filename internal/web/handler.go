@@ -37,6 +37,7 @@ import (
 	dnscache "blocky/internal/dns"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
+	"blocky/internal/web/static"
 	"blocky/internal/web/views"
 	"blocky/internal/web/views/components"
 	"github.com/a-h/templ"
@@ -81,7 +82,8 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.POST("/logout", h.Logout)
 	r.GET("/overview", h.Overview)
 	r.GET("/ws", h.WS)
-	r.StaticFS("/static", StaticFileSystem())
+	r.GET("/static/*path", gin.WrapH(static.Handler()))
+	r.HEAD("/static/*path", gin.WrapH(static.Handler()))
 }
 
 // ─────────────────────────── Page renderers ──────────────────────────────
@@ -107,13 +109,14 @@ func (h *Handler) Index(c *gin.Context) {
 // ContainersPage serves /containers.
 func (h *Handler) ContainersPage(c *gin.Context) {
 	filter := c.DefaultQuery("status", "all")
-	rows := h.filteredContainers(filter)
+	rng := rangeOf(c)
+	rows := h.filteredContainers(filter, rangeWindow(rng))
 	render(c, views.Containers(views.ContainersData{
 		Meta: views.PageMeta{
 			View:   "containers",
 			Title:  "Containers",
 			Crumbs: h.crumbs(),
-			Range:  rangeOf(c),
+			Range:  rng,
 		},
 		Containers: rows,
 		Filter:     filter,
@@ -124,7 +127,7 @@ func (h *Handler) ContainersPage(c *gin.Context) {
 // /containers page's HTMX poll.
 func (h *Handler) ContainersFragment(c *gin.Context) {
 	filter := c.DefaultQuery("status", "all")
-	rows := h.filteredContainers(filter)
+	rows := h.filteredContainers(filter, rangeWindow(rangeOf(c)))
 	render(c, components.ContainerList(rows))
 }
 
@@ -161,7 +164,6 @@ func (h *Handler) RulesPage(c *gin.Context) {
 			View:   "rules",
 			Title:  "Rules",
 			Crumbs: h.crumbs(),
-			Range:  rangeOf(c),
 		},
 		Entries:  h.store.Entries(),
 		Status:   status,
@@ -253,7 +255,6 @@ func (h *Handler) SettingsPage(c *gin.Context) {
 			View:   "settings",
 			Title:  "Settings",
 			Crumbs: h.crumbs(),
-			Range:  rangeOf(c),
 		},
 		Cfg: h.cfg,
 	}))
@@ -391,8 +392,8 @@ func rangeWindow(r string) time.Duration {
 	return time.Hour
 }
 
-func (h *Handler) filteredContainers(filter string) []components.ContainerRow {
-	agg := h.hub.Aggregate(tap.AggregateOptions{Window: time.Hour, ExcludeDNS: true})
+func (h *Handler) filteredContainers(filter string, window time.Duration) []components.ContainerRow {
+	agg := h.hub.Aggregate(tap.AggregateOptions{Window: window, ExcludeDNS: true})
 	rows := h.containerRows(agg)
 	if filter == "" || filter == "all" {
 		return rows

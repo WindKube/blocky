@@ -4,8 +4,8 @@
 // data-ts (ms), data-container, data-verdict attributes that this script
 // reads to update a 60-bucket × 5s sliding window powering a uPlot bar chart.
 //
-// No bundler — this file is served directly from go:embed and the page already
-// includes uPlot via CDN. Pure ES2017 to stay readable.
+// No bundler — this file, htmx and uPlot are served from go:embed (static/vendor).
+// Pure ES2017 to stay readable.
 
 // ── Theme toggle ──────────────────────────────────────────────────────────
 // Sidebar/header buttons call window.__blockyToggleTheme(). The initial value
@@ -22,23 +22,20 @@ window.__blockyToggleTheme = function () {
 };
 
 // ── Recent traffic: pause/resume row prepending ───────────────────────────
-// When paused, intercept incoming OOB-swapped <tr> elements and discard them
-// before HTMX reaches its swap step. Toggle via the LIVE/PAUSE button.
+// Every WS message is a flow row, swapped out-of-band by the ws extension
+// (htmx:beforeSwap never fires for those). While paused, cancel the message
+// before it is swapped; polls keep working.
 window.__blockyTogglePause = function () {
     window.__blockyPaused = !window.__blockyPaused;
     var btn = document.getElementById('flow-pause');
     if (btn) {
         btn.textContent = window.__blockyPaused ? 'RESUME' : 'PAUSE';
         btn.classList.toggle('is-active', window.__blockyPaused);
+        btn.setAttribute('aria-pressed', window.__blockyPaused ? 'true' : 'false');
     }
 };
-document.addEventListener('htmx:beforeSwap', function (e) {
-    if (!window.__blockyPaused) return;
-    // Drop only flow-row swaps; everything else (overview poll, dns cache) keeps swapping.
-    var t = e.detail && e.detail.target;
-    if (t && (t.id === 'flow-rows' || (t.closest && t.closest('#flow-rows')))) {
-        e.preventDefault();
-    }
+document.addEventListener('htmx:wsBeforeMessage', function (e) {
+    if (window.__blockyPaused) e.preventDefault();
 });
 
 (function () {
@@ -107,6 +104,7 @@ document.addEventListener('htmx:beforeSwap', function (e) {
 
     // chart state, lazy-initialised when the DOM mount point appears.
     let chart = null;
+    let dirty = true;
     let chartView = 'traffic';
 
     function init() {
@@ -140,7 +138,7 @@ document.addEventListener('htmx:beforeSwap', function (e) {
         // Watch for new flow rows; each carries chart data in data- attributes.
         const tbody = document.getElementById('flow-rows');
         if (tbody) {
-            new MutationObserver(onRowsAdded).observe(tbody, { childList: true });
+            new MutationObserver((m) => { onRowsAdded(m); trimTable(tbody); }).observe(tbody, { childList: true });
         }
 
         // Group selector: re-bucket existing rows under the new key so the
@@ -152,14 +150,22 @@ document.addEventListener('htmx:beforeSwap', function (e) {
             buckets = newBuckets();
             groupColour.clear();
             rebucketFromDOM();
+            dirty = true;
             redraw();
         });
 
-        // Drive bucket shift + redraw at 1Hz so empty seconds still render.
-        setInterval(redraw, 1000);
+        // A new filter makes the server replay the matching history, so start
+        // the table and the chart from scratch. Asking for fresh rows also
+        // resumes: while paused the replay would be dropped.
+        document.addEventListener('htmx:wsConfigSend', () => {
+            if (window.__blockyPaused) window.__blockyTogglePause();
+            if (tbody) tbody.replaceChildren();
+            buckets = newBuckets();
+            dirty = true;
+        });
 
-        // Cap table size — drop oldest (bottom) rows.
-        if (tbody) new MutationObserver(() => trimTable(tbody)).observe(tbody, { childList: true });
+        // Shift buckets once a second; redraw only when something changed.
+        setInterval(redraw, 1000);
 
         window.addEventListener('resize', () => {
             chart.setSize({ width: mount.clientWidth, height: chartCanvasHeight(mount) });
@@ -196,6 +202,7 @@ document.addEventListener('htmx:beforeSwap', function (e) {
                 const g = groupKey(node);
                 const cnt = buckets[idx].get(g) || 0;
                 buckets[idx].set(g, cnt + 1);
+                dirty = true;
             }
         }
     }
@@ -233,6 +240,7 @@ document.addEventListener('htmx:beforeSwap', function (e) {
         const nowBucketStart = Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS;
         const diff = Math.round((nowBucketStart - anchorBucketStart) / BUCKET_MS);
         if (diff <= 0) return;
+        dirty = true;
         for (let i = 0; i < diff && i < BUCKETS; i++) {
             buckets.shift();
             buckets.push(new Map());
@@ -252,6 +260,8 @@ document.addEventListener('htmx:beforeSwap', function (e) {
     function redraw() {
         if (!chart) return;
         shiftIfNeeded();
+        if (!dirty || document.hidden) return;
+        dirty = false;
 
         // Collect every group key present in the window.
         const groupSet = new Set();

@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"sync/atomic"
 	"time"
 
 	"blocky/internal/tap"
@@ -13,6 +12,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// maxReplayRows matches MAX_ROWS in app.js: the browser keeps no more rows
+// than this, so replaying the rest of the flow cache is wasted bandwidth.
+const maxReplayRows = 500
+
 // The default CheckOrigin refuses browser requests from another origin.
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
@@ -21,14 +24,12 @@ var upgrader = websocket.Upgrader{
 
 // WS upgrades to a WebSocket and streams pre-rendered <tr> HTML fragments for
 // each FlowEvent that passes the per-connection filter. The filter starts at
-// DefaultFilterFor(view) and is replaced atomically each time the client posts
-// a filter update over the same WS connection (the htmx-ws extension's
-// ws-send pattern).
+// DefaultFilterFor(view) and is replaced each time the client posts a filter
+// update over the same connection (htmx-ws's ws-send pattern).
 //
-// On connect, the handler replays the hub's flow-cache snapshot before
-// entering the live loop. The hub returns snapshot + maxSnapshotSeq under its
-// write lock; any live event with Seq ≤ maxSnapshotSeq is skipped as a
-// defensive de-dup (the lock makes it unreachable in practice).
+// On connect and after every filter change the handler replays the newest
+// matching events from the flow cache (the browser clears its table when it
+// sends a filter), then streams live events newer than the replay.
 func (h *Handler) WS(c *gin.Context) {
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -37,18 +38,15 @@ func (h *Handler) WS(c *gin.Context) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	view := c.Query("view")
-	var filter atomic.Pointer[Filter]
-	initial := DefaultFilterFor(view)
-	filter.Store(&initial)
-
-	sub, snapshot, maxSnapshotSeq := h.hub.SubscribeWithSnapshot(tap.SubscriberFilter{})
+	filter := DefaultFilterFor(c.Query("view"))
+	sub, snapshot, lastSeq := h.hub.SubscribeWithSnapshot(tap.SubscriberFilter{})
 	defer h.hub.Unsubscribe(sub)
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
-	go h.readFilterMessages(ctx, cancel, conn, &filter)
+	filters := make(chan Filter, 1)
+	go h.readFilterMessages(ctx, cancel, conn, filters)
 
 	const writeWait = 5 * time.Second
 	var buf bytes.Buffer
@@ -61,33 +59,45 @@ func (h *Handler) WS(c *gin.Context) {
 		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
 		return conn.WriteMessage(websocket.TextMessage, buf.Bytes())
 	}
-
-	// Replay history first. flow_row.templ uses afterbegin so the dashboard
-	// renders newest-on-top; iterate snapshot oldest→newest so the natural
-	// effect is to keep newest entries at index 0.
-	for _, ev := range snapshot {
-		f := filter.Load()
-		if f == nil || !f.Matches(&ev) {
-			continue
+	// Rows are prepended (afterbegin), so send oldest first.
+	replay := func(events []types.FlowEvent) error {
+		var match []types.FlowEvent
+		for i := len(events) - 1; i >= 0 && len(match) < maxReplayRows; i-- {
+			if filter.Matches(&events[i]) {
+				match = append(match, events[i])
+			}
 		}
-		if err := writeRow(ev); err != nil {
-			return
+		for i := len(match) - 1; i >= 0; i-- {
+			if err := writeRow(match[i]); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
 
+	if err := replay(snapshot); err != nil {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case filter = <-filters:
+			recent := h.hub.Recent()
+			if n := len(recent); n > 0 && recent[n-1].Seq > lastSeq {
+				lastSeq = recent[n-1].Seq
+			}
+			if err := replay(recent); err != nil {
+				return
+			}
 		case ev, ok := <-sub.Channel():
 			if !ok {
 				return
 			}
-			if ev.Seq != 0 && ev.Seq <= maxSnapshotSeq {
+			if ev.Seq != 0 && ev.Seq <= lastSeq {
 				continue
 			}
-			f := filter.Load()
-			if f == nil || !f.Matches(&ev) {
+			if !filter.Matches(&ev) {
 				continue
 			}
 			if err := writeRow(ev); err != nil {
@@ -98,18 +108,12 @@ func (h *Handler) WS(c *gin.Context) {
 }
 
 // readFilterMessages drains incoming WS frames. Each frame is a JSON object
-// posted by the right-sidebar form (htmx-ws). Anything that doesn't parse is
-// logged at debug level and ignored — the form may send partial input as the
-// user types.
+// posted by the filter form (htmx-ws). Anything that doesn't parse is logged
+// at debug level and ignored.
 func (h *Handler) readFilterMessages(ctx context.Context, cancel context.CancelFunc,
-	conn *websocket.Conn, filter *atomic.Pointer[Filter]) {
+	conn *websocket.Conn, filters chan<- Filter) {
 	defer cancel()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -119,6 +123,10 @@ func (h *Handler) readFilterMessages(ctx context.Context, cancel context.CancelF
 			h.log.Debug().Err(err).Msg("bad filter message")
 			continue
 		}
-		filter.Store(&f)
+		select {
+		case filters <- f:
+		case <-ctx.Done():
+			return
+		}
 	}
 }

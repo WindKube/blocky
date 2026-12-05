@@ -11,8 +11,8 @@
 
 ## Tests
 
-- Unit tests: `go test -race ./cmd/... ./internal/...`. Plain `go test ./...` also runs `./e2e`, which needs docker, a built binary and sudo.
-- Build tags: `integration` (BPF tests, root + kernel), `chromedp_e2e` (dashboard browser tests).
+- Unit tests: `go test -race ./cmd/... ./internal/...`.
+- Build tags: `integration` (BPF tests, root + kernel), `e2e` (`./e2e`, see below). Lint and vet run with `-tags e2e` so the suite is checked without running it.
 
 ## CI
 
@@ -48,6 +48,7 @@
 - Recent kernels verify a `bpf_loop` callback until its states converge. State kept on the stack with constant cursors (pos 12, 13, ...) never converges and hits the 1M-insn limit; keep walker state in a per-CPU scratch map (`dns_query_scratch`, `dns_resp_scratch`) so the callback sees unknown scalars. Only the CI job `bpf load and policy swap` catches this.
 - Quarantine needs the veth. Without one (host network, macvlan, ...) the reconciler `docker pause`s the container (`paused:veth-not-found`, also `paused:bpf-attach-failed`) and unpauses it once no policy applies; only a failed pause leaves it running (`failed:*`). The IDs blocky paused itself are persisted in `$BLOCKY_DATA_DIR/reconciler-state.json` so a restart can still unpause them; a container someone else paused is shown as `paused:*` but never adopted or unpaused. Pause decisions use the cached `State.Status` (`setStatus` updates it after blocky's own pause/unpause), so a container unpaused behind blocky's back (`unpause` event, or while the daemon was down) is paused again. `--network none` is skipped.
 - No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).
+- DNS answers: CoreDNS and other miekg/dns servers don't compress, so an answer's NAME is the question's name written out. `resp_answer_cb` accepts that or a compression pointer and stops at any other inline name (e.g. a CNAME target). Without it, nothing from those servers reaches the IP→name cache.
 
 ## REST API and auth (`internal/api`, `internal/auth`)
 
@@ -62,3 +63,22 @@
 - `http.CrossOriginProtection` skips GETs, so it does not cover WebSocket handshakes: the upgraders (`/ws`, `/api/v1/tap`) rely on gorilla's default `CheckOrigin` (Origin host must equal Host; no Origin, as from `blocky tap`, passes). Never set `CheckOrigin` to return true. This doesn't stop DNS rebinding against an unauthenticated daemon, hence the `127.0.0.1:8080` default bind.
 - bcrypt check results are cached (last good password) in `auth.Auth`; without it every Basic-auth API call costs ~50ms.
 - `settings:` in the YAML config file is read once at startup by `config.Load`; the policy watcher ignores it (`fileDoc.Settings`). In compose files write bcrypt hashes with `$$` to escape `$`.
+
+## E2E suite (`e2e/`, `-tags e2e`)
+
+- Needs rootful Docker. blocky runs privileged with host network and PID (like `compose.yaml`); rootless Docker can't load BPF, and its "host" network is rootlesskit's, so neither blocky nor the host-network Chromium is reachable from the test process.
+- `BLOCKY_E2E_IMAGE` skips building the Dockerfile (CI builds it with the `container` job's GHA cache).
+- No test traffic leaves the host: Caddy serves TLS for `allowed.test`/`blocked.test` on 443 and HTTP on 8080, CoreDNS resolves both. The BPF program exempts no destinations, so bridge-local traffic is filtered like internet traffic.
+- A blocked TLS flow hangs (SYN passes, the ClientHello is dropped), so curl runs with `-m 3`. Pair every "blocked" assertion with an "allowed" one from the same client, or a dead target passes the test.
+- The YAML file is polled every 2s; rewrite it in place (`os.WriteFile`) so the bind mount keeps seeing it.
+- playwright-go's module path is now `github.com/mxschmitt/playwright-go` (the playwright-community path fails with a module path mismatch). Only the driver is installed; the browser is `chromedp/headless-shell` reached with `ConnectOverCDP`, so the host needs no browser or GTK libs.
+- Playwright `Fill` sends no key events: filters must trigger on `input`/`change`, not `keyup`.
+- gorilla/websocket: once a read deadline expires the conn is dead, so a "nothing else arrives" read must be the last read.
+- The curl image's busybox `nslookup` rejects `-retry=0`; `-timeout=2 -retry=1` fails in 2s. Docker `--network host`/`none` clients cover the pause/skip paths: no veth there.
+
+## Dashboard (`internal/web`)
+
+- htmx, its ws extension and uPlot are vendored in `static/vendor`, not loaded from a CDN. Reference assets only through `static.URL(name)`: content-hashed, served pre-gzipped with `Cache-Control: immutable`.
+- Live rows are out-of-band swaps by the ws extension; `htmx:beforeSwap` never fires for them. Cancel `htmx:wsBeforeMessage` to drop them (pause).
+- WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
+- `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).

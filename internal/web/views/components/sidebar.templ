@@ -3,11 +3,10 @@ package components
 // Sidebar renders the left navigation rail. activeView is one of:
 //   "dashboard" | "containers" | "traffic" | "dns" | "rules" | "settings"
 templ Sidebar(activeView string) {
-	<aside class="sidebar">
+	<nav class="sidebar" aria-label="Main">
 		<div class="sidebar__brand">
 			<div class="brand-logo" aria-hidden="true"></div>
 			<div class="brand-name">Blocky</div>
-			<div class="brand-version mono">v0.4.2</div>
 		</div>
 
 		<div class="sidebar__group">
@@ -26,18 +25,17 @@ templ Sidebar(activeView string) {
 
 		<div class="sidebar__status">
 			<span class="dot"></span>
-			<span>eBPF probe attached</span>
-			<span class="mono" style="margin-left:auto; color:var(--text-faint); font-size:10px;">kprobe</span>
+			<span>eBPF filter loaded</span>
 		</div>
-	</aside>
+	</nav>
 }
 
 // navItem renders one anchor row. count and countClass are optional. Icon is
 // keyed by the route id so the SVG is co-located with the row.
 templ navItem(href, id, label, count, countClass, active string) {
 	if id == active {
-		<a href={ templ.SafeURL(href) } class="nav-item is-active">
-			<span class="nav-item__icon">@navIcon(id)</span>
+		<a href={ templ.SafeURL(href) } class="nav-item is-active" aria-current="page">
+			<span class="nav-item__icon" aria-hidden="true">@navIcon(id)</span>
 			<span>{ label }</span>
 			if count != "" {
 				<span class={ "nav-item__count", templ.KV(countClass, countClass != "") }>{ count }</span>
@@ -45,7 +43,7 @@ templ navItem(href, id, label, count, countClass, active string) {
 		</a>
 	} else {
 		<a href={ templ.SafeURL(href) } class="nav-item">
-			<span class="nav-item__icon">@navIcon(id)</span>
+			<span class="nav-item__icon" aria-hidden="true">@navIcon(id)</span>
 			<span>{ label }</span>
 			if count != "" {
 				<span class={ "nav-item__count", templ.KV(countClass, countClass != "") }>{ count }</span>
@@ -56,8 +54,8 @@ templ navItem(href, id, label, count, countClass, active string) {
 
 templ navItemLive(href, id, label, active string) {
 	if id == active {
-		<a href={ templ.SafeURL(href) } class="nav-item is-active">
-			<span class="nav-item__icon">@navIcon(id)</span>
+		<a href={ templ.SafeURL(href) } class="nav-item is-active" aria-current="page">
+			<span class="nav-item__icon" aria-hidden="true">@navIcon(id)</span>
 			<span>{ label }</span>
 			<span class="live-pill" style="padding:0 6px; font-size:10px; margin-left:auto;">
 				<span class="ldot"></span>LIVE
@@ -65,7 +63,7 @@ templ navItemLive(href, id, label, active string) {
 		</a>
 	} else {
 		<a href={ templ.SafeURL(href) } class="nav-item">
-			<span class="nav-item__icon">@navIcon(id)</span>
+			<span class="nav-item__icon" aria-hidden="true">@navIcon(id)</span>
 			<span>{ label }</span>
 			<span class="live-pill" style="padding:0 6px; font-size:10px; margin-left:auto;">
 				<span class="ldot"></span>LIVE

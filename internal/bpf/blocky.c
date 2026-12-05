@@ -428,15 +428,16 @@ struct dns_ans_ctx_t {
     __u32            pos;        /* absolute byte offset into the skb */
     __u32            skb_len;
     __u32            ifindex;
+    __u32            qwire;      /* wire length of the question's QNAME */
     __u8             qname_len;
 };
 
 /* The answer-section walker reads directly from the skb via fixed-size loads
  * into small stack buffers, sidestepping the verifier's struggles with
- * variable-offset reads off larger stack buffers. We rely on the fact that
- * answer-section NAME fields are virtually always 2-byte compression pointers
- * pointing at the question section — true for every mainstream DNS server.
- * Answers using inline labels are skipped (we return early without emitting). */
+ * variable-offset reads off larger stack buffers. An answer NAME is either a
+ * 2-byte compression pointer or, from servers that don't compress (CoreDNS
+ * and other miekg/dns servers), the question's name written out again. Any
+ * other inline name (e.g. a CNAME target) stops the walk. */
 static long resp_answer_cb(__u32 index, struct dns_ans_ctx_t *ctx)
 {
     __u32 pos = ctx->pos;
@@ -449,10 +450,15 @@ static long resp_answer_cb(__u32 index, struct dns_ans_ctx_t *ctx)
     __u8 hdr[12];
     if (bpf_skb_load_bytes(ctx->skb, pos, hdr, 12) < 0) return 1;
 
-    /* Skip NAME. Compression pointers (0xC0..) take 2 bytes; anything else
-     * is inline-labels in which case we bail on this answer for simplicity. */
+    /* Skip NAME. For an inline name, move to its last two bytes so hdr
+     * still holds TYPE..RDLEN at offset 2. */
     if ((hdr[0] & 0xC0) != 0xC0) {
-        return 1;   /* not compression — give up; bpf_loop stops cleanly */
+        __u32 qw = ctx->qwire;
+        if (hdr[0] == 0 || qw < 2u || qw > DNS_RESP_SCAN_LEN) return 1;
+        pos += qw - 2u;
+        if (pos + 12u > skb_len) return 1;
+        if (bpf_skb_load_bytes(ctx->skb, pos, hdr, 12) < 0) return 1;
+        if (hdr[1] != 0) return 1;   /* names end with the root label */
     }
     __u16 rtype  = ((__u16)hdr[2] << 8) | (__u16)hdr[3];
     __u16 rclass = ((__u16)hdr[4] << 8) | (__u16)hdr[5];
@@ -989,6 +995,7 @@ int blocky_response(struct __sk_buff *skb)
     actx.pos       = ans_off;
     actx.skb_len   = skb_len;
     actx.ifindex   = ifindex;
+    actx.qwire     = qpos - DNS_HEADER_LEN;
     bpf_loop(n, resp_answer_cb, &actx, 0);
 
     return TC_ACT_OK;

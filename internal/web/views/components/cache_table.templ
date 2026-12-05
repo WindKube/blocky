@@ -15,7 +15,7 @@ templ CacheTable() {
 			</div>
 			<span class="card__sub">refreshes every 5s</span>
 		</div>
-		<div style="overflow:auto; max-height:300px;">
+		<div style="overflow:auto; max-height:300px;" tabindex="0" role="region" aria-label="Resolved-name cache">
 			<table class="table">
 				<thead>
 					<tr>
@@ -27,7 +27,7 @@ templ CacheTable() {
 				<tbody
 					id="cache-tbody"
 					hx-get="/dns/cache"
-					hx-trigger="load, every 5s"
+					hx-trigger="load, every 5s [!document.hidden]"
 					hx-swap="innerHTML"
 				></tbody>
 			</table>
