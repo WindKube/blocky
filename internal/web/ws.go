@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -14,10 +13,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// The default CheckOrigin refuses browser requests from another origin.
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 8192,
-	CheckOrigin:     func(*http.Request) bool { return true },
 }
 
 // WS upgrades to a WebSocket and streams pre-rendered <tr> HTML fragments for

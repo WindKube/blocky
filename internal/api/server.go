@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -56,6 +58,10 @@ func New(cfg config.Config, log zerolog.Logger, d Deps) (*Server, error) {
 	a, err := auth.New(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
+	}
+	if !a.Enabled() && !loopback(cfg.APIAddr) {
+		log.Warn().Str("addr", cfg.APIAddr).
+			Msg("no admin user configured: anyone who can reach this address can read all flows and edit policies")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
@@ -159,6 +165,18 @@ func requireAuth(a *auth.Auth) gin.HandlerFunc {
 		c.Redirect(http.StatusSeeOther, "/login?next="+url.QueryEscape(c.Request.URL.RequestURI()))
 		c.Abort()
 	}
+}
+
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 func public(p string) bool {

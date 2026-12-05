@@ -61,14 +61,15 @@ services:
       - blocky-data:/var/lib/blocky
 
     environment:
-      BLOCKY_API_ADDR: "0.0.0.0:8080"
+      BLOCKY_API_ADDR: "127.0.0.1:8080"
       BLOCKY_LOG_FORMAT: "json"
       BLOCKY_LOG_LEVEL: "info"
       BLOCKY_DOCKER_HOST: "unix:///var/run/docker.sock"
 
-    # The dashboard + REST API live on :8080 in the host network namespace,
-    # so reach them at http://<docker-host>:8080/ — no compose port mapping
-    # needed (network_mode: host disables it).
+    # The dashboard + REST API live on 127.0.0.1:8080 in the host network
+    # namespace (network_mode: host disables port mapping). To reach them at
+    # http://<docker-host>:8080/, set BLOCKY_API_ADDR to 0.0.0.0:8080 and
+    # configure an admin user.
 
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]

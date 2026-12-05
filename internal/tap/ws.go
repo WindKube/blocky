@@ -17,10 +17,11 @@ import (
 //	?container=<id|name>
 //	?verdict=allow|drop
 func Handler(hub *Hub, log zerolog.Logger) http.HandlerFunc {
+	// The default CheckOrigin refuses browser requests from another origin,
+	// which would otherwise read the stream cross-site.
 	up := websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 4096,
-		CheckOrigin:     func(*http.Request) bool { return true },
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		conn, err := up.Upgrade(w, r, nil)
