@@ -257,11 +257,12 @@ while True:
 	}
 
 	replies("no policy")
-	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}}); err != nil {
+	exposed := []string{"7070/tcp", "7070/udp", "7071/tcp", "7073/udp"}
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}, Inbound: exposed}); err != nil {
 		t.Fatal(err)
 	}
 	replies("port policy")
-	if err := m.Attach(host.Index, types.Policy{Exact: []string{"example.com"}, Resolvers: []string{hostIP}}); err != nil {
+	if err := m.Attach(host.Index, types.Policy{Exact: []string{"example.com"}, Resolvers: []string{hostIP}, Inbound: exposed}); err != nil {
 		t.Fatal(err)
 	}
 	replies("legacy policy")
@@ -282,6 +283,43 @@ s.bind(("%s", 7071)); s.settimeout(2); s.connect(("%s", 9090))`, nsIP, otherIP)
 	listen(t, hostIP, 9090)
 	if connects(ns, hostIP, 9090) {
 		t.Error("legacy policy: outbound :9090 connected")
+	}
+
+	// The source of an inbound packet is whatever the sender wrote: a
+	// neighbour can claim to be otherIP:4444. Only an exposed port may get
+	// the reply path, or a spoofed packet would open any destination.
+	sink, err := net.ListenPacket("udp", net.JoinHostPort(otherIP, "4444"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	reachable := func(port int) bool {
+		t.Helper()
+		if _, err := sink.WriteTo([]byte("x"), &net.UDPAddr{IP: net.ParseIP(nsIP), Port: port}); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`import socket
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u.bind(("%s", %d)); u.sendto(b"leak%d", ("%s", 4444))`, nsIP, port, port, otherIP)
+		run(t, "ip", "netns", "exec", ns, "python3", "-c", script)
+		want := fmt.Sprintf("leak%d", port)
+		_ = sink.SetReadDeadline(time.Now().Add(time.Second))
+		b := make([]byte, 16)
+		for {
+			n, _, err := sink.ReadFrom(b)
+			if err != nil {
+				return false
+			}
+			if string(b[:n]) == want {
+				return true
+			}
+		}
+	}
+	if !reachable(7073) {
+		t.Error("legacy policy: udp reply from exposed port 7073 dropped")
+	}
+	if reachable(7072) {
+		t.Error("legacy policy: udp packet to unexposed port 7072 opened a path to its source")
 	}
 }
 

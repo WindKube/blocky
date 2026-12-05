@@ -280,6 +280,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	}
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
+		pol.Inbound = c.ExposedPorts
 	}
 
 	if c.NetworkMode == "none" {

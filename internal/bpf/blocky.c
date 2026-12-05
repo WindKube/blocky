@@ -8,6 +8,7 @@
 //   policy_suffix[{gen, idx}]         = {len, name}
 //   policy_ports[{gen, port}]         = 1
 //   policy_resolvers[{gen, ip}]       = 1   DNS servers allowed when n_ports == 0
+//   policy_inbound[{gen, port, proto}] = 1  exposed ports inbound flows may use
 //   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict, last_seen}  LRU_HASH 16384
 //   events                                                            RINGBUF 256 KiB
 //
@@ -35,6 +36,7 @@
 #define MAX_RULES        8
 #define MAX_PORTS        16
 #define MAX_RESOLVERS    8
+#define MAX_INBOUND      64
 /* Practical hostname cap. RFC permits 253; we limit to 31 so the loops fit
  * the BPF verifier's 1M-insn budget. Real SNIs (e.g. www.googleapis.com) are
  * comfortably under this. */
@@ -83,6 +85,13 @@ struct port_key_t {
 struct resolver_key_t {
     __u32 gen;
     __u32 ip;
+};
+
+struct inbound_key_t {
+    __u32 gen;
+    __u16 port;
+    __u8  proto;
+    __u8  _pad;
 };
 
 struct rule_key_t {
@@ -181,6 +190,16 @@ struct {
     __uint(max_entries, 4096 * MAX_RESOLVERS);
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_resolvers SEC(".maps");
+
+/* Container ports a flow may be opened to from outside (its exposed ports):
+ * presence of {gen, port, proto} lets blocky_response record the flow. */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, struct inbound_key_t);
+    __type(value, __u8);
+    __uint(max_entries, 4096 * MAX_INBOUND);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+} policy_inbound SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -955,13 +974,17 @@ int blocky_response(struct __sk_buff *skb)
     void *l4 = l3 + ip_hlen;
     if (l4 > data_end) return TC_ACT_OK;
 
-    /* A flow opened from outside (a client of a server in the container) is
+    /* A flow opened from outside to one of the container's exposed ports is
      * allowed: record its reverse as ALLOW so the container's replies hit ct
-     * in blocky_egress. NOEXIST: never override a verdict made there. */
+     * in blocky_egress. NOEXIST: never override a verdict made there. Only
+     * exposed ports: the source address is whatever the sender wrote, so a
+     * neighbour spoofing it would otherwise open any destination. */
     if (ip->protocol == IPPROTO_TCP) {
         if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
         struct tcphdr *tcp = l4;
-        if (tcp->syn && !tcp->ack) {
+        struct inbound_key_t ik = { .gen = m->gen, .port = bpf_ntohs(tcp->dest),
+                                    .proto = IPPROTO_TCP };
+        if (tcp->syn && !tcp->ack && bpf_map_lookup_elem(&policy_inbound, &ik)) {
             struct ct_key_t rk = {
                 .ifindex = ifindex, .gen = m->gen,
                 .sip = ip->daddr, .dip = ip->saddr,
@@ -978,6 +1001,9 @@ int blocky_response(struct __sk_buff *skb)
     struct udphdr *u = l4;
     __u16 sport = bpf_ntohs(u->source);
     if (sport != 53) {
+        struct inbound_key_t ik = { .gen = m->gen, .port = bpf_ntohs(u->dest),
+                                    .proto = IPPROTO_UDP };
+        if (!bpf_map_lookup_elem(&policy_inbound, &ik)) return TC_ACT_OK;
         struct ct_key_t rk = {
             .ifindex = ifindex, .gen = m->gen,
             .sip = ip->daddr, .dip = ip->saddr,

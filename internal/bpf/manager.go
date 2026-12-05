@@ -50,7 +50,7 @@ func New(log zerolog.Logger) (*Manager, error) {
 		log:      log,
 		objs:     objs,
 		links:    map[int]attachedLinks{},
-		policies: newPolicyTable(log, objs.PolicyMeta, objs.PolicyExact, objs.PolicySuffix, objs.PolicyPorts, objs.PolicyResolvers),
+		policies: newPolicyTable(log, objs.PolicyMeta, objs.PolicyExact, objs.PolicySuffix, objs.PolicyPorts, objs.PolicyResolvers, objs.PolicyInbound),
 		events:   make(chan types.FlowEvent, 1024),
 		resolved: make(chan DNSResolved, 1024),
 	}

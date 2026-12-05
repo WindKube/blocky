@@ -360,6 +360,12 @@ components:
           type:
             - array
             - "null"
+        inbound:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         observe:
           type: boolean
         ports:
