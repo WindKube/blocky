@@ -224,7 +224,9 @@ can be filtered this way; a container with more is quarantined.
 Stopping, restarting or crashing the daemon does not lift any policy: the
 programs, the policy maps and the connection-tracking map are pinned under
 `BLOCKY_BPF_PIN_DIR` and stay attached; flows are just not reported while it is
-down. On start blocky adopts them and detaches those whose container is gone.
+down. On start blocky adopts them and detaches those whose container is gone;
+an unchanged policy is not rewritten, so open connections keep their verdicts
+(including tcp/443 flows a rewrite would cut).
 `blocky cleanup` (with the daemon stopped) removes everything. An upgrade that
 changes the maps' layout, or a new `BLOCKY_CT_MAP_SIZE`, starts with empty maps,
 so containers pass unfiltered until the first sync re-applies their policies.

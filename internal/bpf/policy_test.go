@@ -342,3 +342,42 @@ func TestParseInbound(t *testing.T) {
 		t.Errorf("%d ports: want error", len(many))
 	}
 }
+
+// Rewriting the live policy keeps its gen, so ct verdicts of open flows
+// stay valid; any change, or a quarantine, takes a new one.
+func TestPolicyIdenticalRewriteKeepsGen(t *testing.T) {
+	const ifx = 2
+	f := newFakeMaps()
+	tbl := f.table()
+	gen := func() uint32 { return f.meta.data[uint32(ifx)].(blockyBPFPolicyMetaT).Gen }
+	p := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443, 53},
+		Resolvers: []string{"10.0.0.3", "10.0.0.2"}, Inbound: []string{"80/tcp", "53/udp"}}
+	if err := tbl.write(ifx, p, false); err != nil {
+		t.Fatal(err)
+	}
+	g := gen()
+	same := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{53, 443},
+		Resolvers: []string{"10.0.0.2", "10.0.0.3"}, Inbound: []string{"53/udp", "80/tcp", "80/tcp"}}
+	f.check = func() { t.Fatal("identical rewrite touched the maps") }
+	if err := tbl.write(ifx, same, false); err != nil {
+		t.Fatal(err)
+	}
+	f.check = nil
+	for i, next := range []struct {
+		p          types.Policy
+		quarantine bool
+	}{
+		{types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{53, 443}}, false},
+		{types.Policy{}, true},
+		{types.Policy{}, true},
+		{p, false},
+	} {
+		if err := tbl.write(ifx, next.p, next.quarantine); err != nil {
+			t.Fatal(err)
+		}
+		if changed := gen() != g; changed == (i == 2) {
+			t.Fatalf("step %d: gen %d -> %d", i, g, gen())
+		}
+		g = gen()
+	}
+}

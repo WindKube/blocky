@@ -3,11 +3,13 @@
 package bpf_test
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -349,9 +351,25 @@ func TestPinnedStateSurvivesRestart(t *testing.T) {
 		}
 	}
 
-	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}}); err != nil {
+	pol := types.Policy{Exact: []string{"example.com"}, Suffix: []string{"example.org"}, Ports: []uint16{8080, 53},
+		Resolvers: []string{hostIP}, Inbound: []string{"7070/tcp", "7070/udp"}}
+	if err := m.Attach(host.Index, pol); err != nil {
 		t.Fatal(err)
 	}
+	gen := func() uint32 {
+		t.Helper()
+		mp, err := ebpf.LoadPinnedMap(filepath.Join(pinDir, "policy_meta"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = mp.Close() }()
+		var meta [12]byte // policy_meta_t: 5 u8, 3 pad, u32 gen
+		if err := mp.Lookup(uint32(host.Index), &meta); err != nil {
+			t.Fatal(err)
+		}
+		return binary.LittleEndian.Uint32(meta[8:])
+	}
+	before := gen()
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -366,6 +384,14 @@ func TestPinnedStateSurvivesRestart(t *testing.T) {
 		t.Fatalf("Restored = %v, want [%d]", got, host.Index)
 	}
 	check("restarted", map[int]bool{8080: true, 9090: false})
+	// The reconciler re-applies every policy after a restart. A new gen
+	// would orphan the pinned ct entries and cut open tcp/443 flows.
+	if err := m.Attach(host.Index, pol); err != nil {
+		t.Fatal(err)
+	}
+	if after := gen(); after != before {
+		t.Errorf("re-applying the restored policy moved gen %d -> %d", before, after)
+	}
 	// A reused gen would let the swap delete the rule it just rewrote (8080).
 	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080, 9090}}); err != nil {
 		t.Fatal(err)

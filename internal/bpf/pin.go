@@ -15,7 +15,7 @@ import (
 
 // pinnedMaps survive a daemon restart together with the links, so the
 // programs left attached keep enforcing and open flows keep their verdicts.
-var pinnedMaps = []string{"policy_meta", "policy_exact", "policy_suffix", "policy_ports", "policy_resolvers", "ct"}
+var pinnedMaps = []string{"policy_meta", "policy_exact", "policy_suffix", "policy_ports", "policy_resolvers", "policy_inbound", "ct"}
 
 // Cleanup detaches everything a stopped daemon left attached by removing
 // its pins. Links still held open by a running daemon go when it exits.
@@ -123,7 +123,9 @@ func (m *Manager) adopt(ifindex int, dir string, prog *ebpf.Program) (link.Link,
 
 // restoreGens rebuilds the policy table from the maps, deletes rules no
 // policy points at (a write cut short by a crash) and continues the gen
-// counter above every gen still in use, ct included, so none is reused.
+// counter above every gen still in use, ct included, so none is reused. It
+// rebuilds each live policy in full, so the reconciler re-applying the same
+// one after a restart is a no-op and open flows keep their ct verdicts.
 func (m *Manager) restoreGens() error {
 	live := map[uint32]generation{}
 	owner := map[uint32]uint32{} // gen -> ifindex
@@ -132,22 +134,41 @@ func (m *Manager) restoreGens() error {
 	var meta blockyBPFPolicyMetaT
 	it := m.objs.PolicyMeta.Iterate()
 	for it.Next(&ifindex, &meta) {
-		live[ifindex] = generation{gen: meta.Gen, exact: int(meta.N_exact), suffix: int(meta.N_suffix)}
+		live[ifindex] = generation{gen: meta.Gen, exact: int(meta.N_exact), suffix: int(meta.N_suffix),
+			exactNames: make([]string, meta.N_exact), suffixNames: make([]string, meta.N_suffix), meta: meta}
 		owner[meta.Gen] = ifindex
 		maxGen = max(maxGen, meta.Gen)
 	}
 	if err := it.Err(); err != nil {
 		return err
 	}
+	update := func(gen uint32, f func(*generation)) bool {
+		maxGen = max(maxGen, gen)
+		ifx, ok := owner[gen]
+		if ok {
+			g := live[ifx]
+			f(&g)
+			live[ifx] = g
+		}
+		return ok
+	}
 
 	var stale []mapKey
 	var rk blockyBPFRuleKeyT
 	var rv blockyBPFRuleValT
-	for _, mp := range []*ebpf.Map{m.objs.PolicyExact, m.objs.PolicySuffix} {
+	for i, mp := range []*ebpf.Map{m.objs.PolicyExact, m.objs.PolicySuffix} {
 		it := mp.Iterate()
 		for it.Next(&rk, &rv) {
-			maxGen = max(maxGen, rk.Gen)
-			if _, ok := owner[rk.Gen]; !ok {
+			name := ruleName(rv)
+			if !update(rk.Gen, func(g *generation) {
+				names := g.exactNames
+				if i == 1 {
+					names = g.suffixNames
+				}
+				if int(rk.Idx) < len(names) {
+					names[rk.Idx] = name
+				}
+			}) {
 				k := rk
 				stale = append(stale, mapKey{mp, &k})
 			}
@@ -160,12 +181,7 @@ func (m *Manager) restoreGens() error {
 	var one uint8
 	it = m.objs.PolicyPorts.Iterate()
 	for it.Next(&pk, &one) {
-		maxGen = max(maxGen, pk.Gen)
-		if ifx, ok := owner[pk.Gen]; ok {
-			g := live[ifx]
-			g.ports = append(g.ports, pk.Port)
-			live[ifx] = g
-		} else {
+		if !update(pk.Gen, func(g *generation) { g.ports = append(g.ports, pk.Port) }) {
 			k := pk
 			stale = append(stale, mapKey{m.objs.PolicyPorts, &k})
 		}
@@ -176,14 +192,20 @@ func (m *Manager) restoreGens() error {
 	var sk blockyBPFResolverKeyT
 	it = m.objs.PolicyResolvers.Iterate()
 	for it.Next(&sk, &one) {
-		maxGen = max(maxGen, sk.Gen)
-		if ifx, ok := owner[sk.Gen]; ok {
-			g := live[ifx]
-			g.resolvers = append(g.resolvers, sk.Ip)
-			live[ifx] = g
-		} else {
+		if !update(sk.Gen, func(g *generation) { g.resolvers = append(g.resolvers, sk.Ip) }) {
 			k := sk
 			stale = append(stale, mapKey{m.objs.PolicyResolvers, &k})
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	var ik blockyBPFInboundKeyT
+	it = m.objs.PolicyInbound.Iterate()
+	for it.Next(&ik, &one) {
+		if !update(ik.Gen, func(g *generation) { g.inbound = append(g.inbound, ik) }) {
+			k := ik
+			stale = append(stale, mapKey{m.objs.PolicyInbound, &k})
 		}
 	}
 	if err := it.Err(); err != nil {
@@ -201,6 +223,10 @@ func (m *Manager) restoreGens() error {
 
 	for _, k := range stale {
 		_ = k.m.Delete(k.key)
+	}
+	for ifx, g := range live {
+		g.sortSets()
+		live[ifx] = g
 	}
 	m.policies.restore(maxGen, live)
 	return nil
