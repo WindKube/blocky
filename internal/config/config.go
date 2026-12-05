@@ -16,7 +16,7 @@ import (
 
 // Config holds blocky daemon and client configuration.
 type Config struct {
-	APIAddr              string `env:"BLOCKY_API_ADDR" envDefault:"0.0.0.0:8080"`
+	APIAddr              string `env:"BLOCKY_API_ADDR" envDefault:"127.0.0.1:8080"`
 	LogLevel             string `env:"BLOCKY_LOG_LEVEL" envDefault:"info"`
 	LogFormat            string `env:"BLOCKY_LOG_FORMAT" envDefault:"json"`
 	DockerHost           string `env:"BLOCKY_DOCKER_HOST" envDefault:"unix:///var/run/docker.sock"`

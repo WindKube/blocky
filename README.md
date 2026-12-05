@@ -262,8 +262,12 @@ Run `blocky <command> --help` for flags.
 
 ## HTTP API
 
-The daemon listens on `BLOCKY_API_ADDR` (default `0.0.0.0:8080`) and serves
-the REST API, the WebSocket tap, and the dashboard.
+The daemon listens on `BLOCKY_API_ADDR` (default `127.0.0.1:8080`) and serves
+the REST API, the WebSocket tap, and the dashboard. To reach it from other
+hosts, set e.g. `0.0.0.0:8080` and configure an admin user: without one,
+anyone who can reach the port reads every flow and edits policies (blocky
+logs a warning). WebSocket handshakes from a browser page on another origin
+are refused.
 
 The REST API is versioned under `/api/v1`. Its OpenAPI description is served
 at `/api/v1/openapi.json` (docs at `/api/v1/docs`) and committed as
@@ -326,7 +330,7 @@ Daemon settings are environment variables. Policies are covered in
 
 | Variable                         | Default                       | Description                                  |
 | -------------------------------- | ----------------------------- | -------------------------------------------- |
-| `BLOCKY_API_ADDR`                | `0.0.0.0:8080`                | Listen address for the HTTP/WebSocket API.   |
+| `BLOCKY_API_ADDR`                | `127.0.0.1:8080`              | Listen address for the HTTP/WebSocket API.   |
 | `BLOCKY_LOG_LEVEL`               | `info`                        | `debug`, `info`, `warn`, `error`.            |
 | `BLOCKY_LOG_FORMAT`              | `json`                        | `json` or `console`.                         |
 | `BLOCKY_DOCKER_HOST`             | `unix:///var/run/docker.sock` | Docker daemon endpoint.                      |

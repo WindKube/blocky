@@ -59,5 +59,6 @@
 - Auth is global middleware; public paths are listed in `public()`. Cross-site unsafe requests are rejected for every route (`http.CrossOriginProtection`), which matters because the dashboard cookie also authenticates the API.
 - The bearer token is HMAC(key = random `$BLOCKY_DATA_DIR/api-token.key`, username + password or hash). Never key it with the bcrypt hash alone: the hash would then work as a password. Revoked by a password change or deleting the key file.
 - `settings:` env override: an env admin password or hash clears the *other* secret read from the file, or `checkAdmin` sees both and refuses to start.
+- `http.CrossOriginProtection` skips GETs, so it does not cover WebSocket handshakes: the upgraders (`/ws`, `/api/v1/tap`) rely on gorilla's default `CheckOrigin` (Origin host must equal Host; no Origin, as from `blocky tap`, passes). Never set `CheckOrigin` to return true. This doesn't stop DNS rebinding against an unauthenticated daemon, hence the `127.0.0.1:8080` default bind.
 - bcrypt check results are cached (last good password) in `auth.Auth`; without it every Basic-auth API call costs ~50ms.
 - `settings:` in the YAML config file is read once at startup by `config.Load`; the policy watcher ignores it (`fileDoc.Settings`). In compose files write bcrypt hashes with `$$` to escape `$`.

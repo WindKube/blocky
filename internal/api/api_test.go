@@ -20,6 +20,7 @@ import (
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/rs/zerolog"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -309,5 +310,48 @@ func TestOpenAPISpecUpToDate(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Error("docs/openapi.yaml is stale; run: go test ./internal/api -run TestOpenAPISpecUpToDate -update")
+	}
+}
+
+// A page on another origin must not be able to open the flow streams: the
+// WebSocket handshake isn't covered by CrossOriginProtection (it is a GET).
+func TestWebSocketRejectsCrossOrigin(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+	srv := httptest.NewServer(s.h)
+	t.Cleanup(srv.Close)
+	base := "ws" + strings.TrimPrefix(srv.URL, "http")
+	for _, path := range []string{"/ws", Prefix + "/tap"} {
+		for origin, want := range map[string]int{
+			"":                    http.StatusSwitchingProtocols,
+			srv.URL:               http.StatusSwitchingProtocols,
+			"http://evil.example": http.StatusForbidden,
+		} {
+			h := http.Header{}
+			if origin != "" {
+				h.Set("Origin", origin)
+			}
+			conn, resp, err := websocket.DefaultDialer.Dial(base+path, h)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if resp == nil {
+				t.Fatalf("%s origin %q: %v", path, origin, err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("%s origin %q: status %d, want %d", path, origin, resp.StatusCode, want)
+			}
+		}
+	}
+}
+
+func TestLoopback(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1:8080": true, "localhost:8080": true, "[::1]:8080": true,
+		"0.0.0.0:8080": false, ":8080": false, "10.0.0.1:8080": false,
+	} {
+		if got := loopback(addr); got != want {
+			t.Errorf("loopback(%q) = %v, want %v", addr, got, want)
+		}
 	}
 }
