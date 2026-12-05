@@ -187,8 +187,10 @@ func TestDashboard(t *testing.T) {
 		must(t, expectPW.Locator(rows).Not().ToHaveCount(0))
 		must(t, expectPW.Locator(rows.Filter(pw.LocatorFilterOptions{HasNotText: ":53"})).ToHaveCount(0))
 		cache := page.Locator("#cache-tbody")
-		must(t, expectPW.Locator(cache).ToContainText(allowed))
+		// Keyed by IP: both names share the target's IP, the last one wins.
+		must(t, expectPW.Locator(cache).ToContainText(regexp.MustCompile(`(allowed|blocked)\.test`)))
 		must(t, expectPW.Locator(cache).ToContainText(p.TargetIP))
+		must(t, expectPW.Locator(cache).ToContainText(web.Name))
 	})
 
 	t.Run("containers", func(t *testing.T) {
