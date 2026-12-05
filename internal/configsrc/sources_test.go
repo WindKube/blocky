@@ -192,3 +192,18 @@ func TestStoreStartsWithCommentOnlyFile(t *testing.T) {
 		t.Errorf("entries = %+v, want none", s.Entries())
 	}
 }
+
+func TestFileLoadWaitsForWriteToFinish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(settle / 4)
+		_ = os.WriteFile(path, []byte("containers:\n  - container: db\n"), 0o600)
+	}()
+	objs, err := NewFile(path, time.Hour).Load(context.Background())
+	if err != nil || len(objs) != 1 || objs[0].Name != "db" {
+		t.Fatalf("Load = %+v, %v; want the finished write", objs, err)
+	}
+}

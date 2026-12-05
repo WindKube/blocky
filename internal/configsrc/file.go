@@ -81,7 +81,7 @@ func (f *File) Watch(ctx context.Context, changed func()) error {
 					b = []byte("error: " + err.Error())
 				}
 				f.mu.Lock()
-				same := sha256.Sum256(b) == f.last
+				same := f.last == [32]byte{} || sha256.Sum256(b) == f.last
 				f.mu.Unlock()
 				if !same {
 					changed()
@@ -92,8 +92,12 @@ func (f *File) Watch(ctx context.Context, changed func()) error {
 	return nil
 }
 
+// settle is how long a file must stay unchanged before it is parsed: a plain
+// write truncates first, and the empty file is itself a valid (empty) config.
+const settle = 20 * time.Millisecond
+
 func (f *File) read() ([]byte, error) {
-	b, err := os.ReadFile(f.path)
+	b, err := readSettled(f.path)
 	sum := b
 	if err != nil {
 		sum = []byte("error: " + err.Error())
@@ -105,4 +109,17 @@ func (f *File) read() ([]byte, error) {
 		return nil, fmt.Errorf("read config file: %w", err)
 	}
 	return b, nil
+}
+
+func readSettled(path string) ([]byte, error) {
+	prev, prevErr := os.ReadFile(path)
+	for range 50 {
+		time.Sleep(settle)
+		b, err := os.ReadFile(path)
+		if bytes.Equal(b, prev) && (err == nil) == (prevErr == nil) {
+			return b, err
+		}
+		prev, prevErr = b, err
+	}
+	return nil, fmt.Errorf("%s keeps changing", path)
 }
