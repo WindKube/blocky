@@ -214,7 +214,7 @@ func TestUnfilterableContainersArePaused(t *testing.T) {
 		wantStatus(t, d, http.MethodPut, "/api/v1/policies/"+c.Name, `{"allowed_ports":[443]}`, http.StatusCreated)
 	}
 	d.WaitContainer(t, hostNet.Name, func(c types.Container, found bool) bool {
-		return found && c.Status == "paused:veth-not-found"
+		return found && c.Status == "paused:unfilterable-interface"
 	})
 	if !hostNet.Paused(t) {
 		t.Fatal("host-network container with a policy is running unfiltered")
