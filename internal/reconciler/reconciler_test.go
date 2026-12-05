@@ -2,6 +2,8 @@ package reconciler
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -26,7 +28,13 @@ func (f *fakeDocker) Unpause(_ context.Context, id string) error {
 	return nil
 }
 
-func newTestReconciler(t *testing.T) (*Reconciler, *fakeDocker, *configsrc.DockerLabels) {
+type harness struct {
+	r      *Reconciler
+	docker *fakeDocker
+	labels *configsrc.DockerLabels
+}
+
+func newHarness(t *testing.T, dataDir string) *harness {
 	t.Helper()
 	labels := configsrc.NewDockerLabels()
 	store, err := configsrc.NewStore(zerolog.Nop(), 16, labels)
@@ -37,62 +45,96 @@ func newTestReconciler(t *testing.T) (*Reconciler, *fakeDocker, *configsrc.Docke
 		t.Fatal(err)
 	}
 	fd := &fakeDocker{}
-	r := New(config.Config{MaxRulesPerContainer: 16}, zerolog.Nop(), fd, nil, nil, store, labels)
-	return r, fd, labels
+	cfg := config.Config{MaxRulesPerContainer: 16, DataDir: dataDir}
+	return &harness{New(cfg, zerolog.Nop(), fd, nil, nil, store, labels), fd, labels}
 }
 
-// A container with a policy but no veth (host network, or a PID whose netns
-// has no eth0) must be paused, not left running unfiltered.
-func TestUnattachableContainerIsPaused(t *testing.T) {
-	r, fd, labels := newTestReconciler(t)
-	ctx := t.Context()
-	c := docker.Container{
-		ID: "c1", Name: "web", PID: 1 << 30, Status: "running", NetworkMode: "host",
-		Labels: map[string]string{"blocky.enabled": "true", "blocky.allowed-ports": "443"},
-	}
-	labels.Upsert(c)
-	r.reconcile(ctx, c)
-	r.reconcile(ctx, c)
+// run feeds c in as the reconciler's view of a running container and
+// reconciles everything, as seed and config changes do.
+func (h *harness) run(t *testing.T, c docker.Container) {
+	t.Helper()
+	h.r.running[c.ID] = c
+	h.labels.Upsert(c)
+	h.r.reconcileAll(t.Context())
+}
 
-	rec, ok := r.Get("c1")
-	if !ok || rec.Status != "paused:veth-not-found" {
+func (h *harness) wantCalls(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(h.docker.calls, want) {
+		t.Fatalf("docker calls = %v, want %v", h.docker.calls, want)
+	}
+}
+
+// hostNet has a policy but no veth: its PID has no netns to look into.
+func hostNet(status string, labels map[string]string) docker.Container {
+	return docker.Container{ID: "c1", Name: "web", PID: 1 << 30, Status: status,
+		NetworkMode: "host", Labels: labels}
+}
+
+var withPolicy = map[string]string{"blocky.enabled": "true", "blocky.allowed-ports": "443"}
+
+func TestUnattachableContainerIsPaused(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.run(t, hostNet("running", withPolicy))
+	h.r.reconcileAll(t.Context())
+
+	if rec, _ := h.r.Get("c1"); rec.Status != "paused:veth-not-found" {
 		t.Fatalf("status = %q, want paused:veth-not-found", rec.Status)
 	}
-	if want := []string{"pause c1"}; !slices.Equal(fd.calls, want) {
-		t.Fatalf("calls = %v, want %v", fd.calls, want)
-	}
+	h.wantCalls(t, "pause c1")
 
-	// Policy removed: blocky unpauses what it paused.
-	c.Labels = nil
-	labels.Upsert(c)
-	r.reconcile(ctx, c)
-	if want := []string{"pause c1", "unpause c1"}; !slices.Equal(fd.calls, want) {
-		t.Fatalf("calls = %v, want %v", fd.calls, want)
+	h.run(t, hostNet("paused", nil))
+	h.wantCalls(t, "pause c1", "unpause c1")
+}
+
+// A restart must not forget what blocky paused: once the policy is gone the
+// container is unpaused, even though the new daemon never paused it itself.
+func TestPausedContainerSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir)
+	h.run(t, hostNet("running", withPolicy))
+	h.wantCalls(t, "pause c1")
+
+	h = newHarness(t, dir)
+	if !h.r.paused["c1"] {
+		t.Fatal("paused set not loaded from state file")
+	}
+	h.run(t, hostNet("paused", nil))
+	h.wantCalls(t, "unpause c1")
+	if b, _ := os.ReadFile(filepath.Join(dir, StateFile)); string(b) != `{"paused":[]}` {
+		t.Fatalf("state file = %s", b)
 	}
 }
 
-func TestAlreadyPausedContainerIsAdopted(t *testing.T) {
-	r, fd, labels := newTestReconciler(t)
-	c := docker.Container{
-		ID: "c1", Name: "web", PID: 1 << 30, Status: "paused",
-		Labels: map[string]string{"blocky.enabled": "true"},
+// A container someone else paused is left paused, and never unpaused by
+// blocky.
+func TestForeignPausedContainerIsNotAdopted(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.run(t, hostNet("paused", withPolicy))
+	if rec, _ := h.r.Get("c1"); rec.Status != "paused:veth-not-found" || h.r.paused["c1"] {
+		t.Fatalf("status = %q, adopted = %v", rec.Status, h.r.paused["c1"])
 	}
-	labels.Upsert(c)
-	r.reconcile(t.Context(), c)
-	if len(fd.calls) != 0 || !r.paused["c1"] {
-		t.Fatalf("calls = %v, paused = %v; want no call and adopted", fd.calls, r.paused["c1"])
-	}
+	h.run(t, hostNet("paused", nil))
+	h.wantCalls(t)
+}
+
+// Unpaused behind blocky's back (e.g. while it was down): pause again.
+func TestExternallyUnpausedContainerIsPausedAgain(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir)
+	h.run(t, hostNet("running", withPolicy))
+	h = newHarness(t, dir)
+	h.run(t, hostNet("running", withPolicy))
+	h.wantCalls(t, "pause c1")
 }
 
 func TestNoNetworkContainerIsNotPaused(t *testing.T) {
-	r, fd, labels := newTestReconciler(t)
-	c := docker.Container{
-		ID: "c1", Name: "web", PID: 1 << 30, Status: "running", NetworkMode: "none",
-		Labels: map[string]string{"blocky.enabled": "true"},
+	h := newHarness(t, "")
+	c := hostNet("running", map[string]string{"blocky.enabled": "true"})
+	c.NetworkMode = "none"
+	h.run(t, c)
+	if rec, _ := h.r.Get("c1"); rec.Status != "skipped:no-network" {
+		t.Fatalf("status = %q", rec.Status)
 	}
-	labels.Upsert(c)
-	r.reconcile(t.Context(), c)
-	if rec, _ := r.Get("c1"); rec.Status != "skipped:no-network" || len(fd.calls) != 0 {
-		t.Fatalf("status = %q, calls = %v", rec.Status, fd.calls)
-	}
+	h.wantCalls(t)
 }

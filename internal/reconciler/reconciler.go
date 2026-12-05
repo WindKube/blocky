@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +42,8 @@ type Reconciler struct {
 	// running and paused are only touched from the Run goroutine.
 	running map[string]docker.Container
 	paused  map[string]bool // containers blocky paused because it cannot filter them
+	// statePath persists paused across restarts; empty disables persistence.
+	statePath string
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -52,7 +56,7 @@ type Reconciler struct {
 // sources.
 func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manager,
 	dnsCache *dnscache.Cache, store *configsrc.Store, labels *configsrc.DockerLabels) *Reconciler {
-	return &Reconciler{
+	r := &Reconciler{
 		cfg:       cfg,
 		log:       log,
 		docker:    dc,
@@ -65,6 +69,31 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		paused:    map[string]bool{},
 		byID:      map[string]*types.Container{},
 		byIfindex: map[int]string{},
+	}
+	if cfg.DataDir != "" {
+		r.statePath = filepath.Join(cfg.DataDir, StateFile)
+		st, err := loadState(r.statePath)
+		if err != nil {
+			log.Error().Err(err).Str("path", r.statePath).Msg("reading reconciler state failed; starting empty")
+		}
+		for _, id := range st.Paused {
+			r.paused[id] = true
+		}
+	}
+	return r
+}
+
+func (r *Reconciler) saveState() {
+	if r.statePath == "" {
+		return
+	}
+	st := state{Paused: []string{}}
+	for id := range r.paused {
+		st.Paused = append(st.Paused, id)
+	}
+	slices.Sort(st.Paused)
+	if err := saveState(r.statePath, st); err != nil {
+		r.log.Error().Err(err).Str("path", r.statePath).Msg("writing reconciler state failed")
 	}
 }
 
@@ -104,6 +133,13 @@ func (r *Reconciler) seed(ctx context.Context) error {
 	for _, c := range containers {
 		r.running[c.ID] = c
 	}
+	// A container blocky paused that is gone or stopped is not paused any more.
+	for id := range r.paused {
+		if c, ok := r.running[id]; !ok || c.Status != "paused" {
+			delete(r.paused, id)
+		}
+	}
+	r.saveState()
 	r.labels.Set(containers)
 	r.reconcileAll(ctx)
 	return nil
@@ -134,8 +170,9 @@ func (r *Reconciler) consumeEvents(ctx context.Context) error {
 func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 	switch e.Action {
 	case "start", "unpause", "update":
-		if e.Action == "unpause" {
+		if e.Action == "unpause" && r.paused[e.ID] {
 			delete(r.paused, e.ID)
+			r.saveState()
 		}
 		c, err := r.docker.Inspect(ctx, e.ID)
 		if err != nil {
@@ -147,7 +184,10 @@ func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 		r.reconcile(ctx, c)
 	case "die", "destroy":
 		delete(r.running, e.ID)
-		delete(r.paused, e.ID)
+		if r.paused[e.ID] {
+			delete(r.paused, e.ID)
+			r.saveState()
+		}
 		r.labels.Remove(e.ID)
 		r.applyDetach(e.ID)
 	}
@@ -253,16 +293,20 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 
 // failClosed pauses a container that has a policy but cannot be filtered
 // (e.g. host networking), so it never runs unfiltered. Only if the pause
-// itself fails is the container left running, with a failed:* status.
+// itself fails is the container left running, with a failed:* status. A
+// container someone else paused stays paused but is not adopted, so blocky
+// never unpauses it.
 func (r *Reconciler) failClosed(ctx context.Context, c docker.Container, origin string, pol types.Policy, reason string) {
-	if !r.paused[c.ID] && c.Status != "paused" {
+	if c.Status != "paused" {
 		if err := r.docker.Pause(ctx, c.ID); err != nil {
 			r.log.Error().Err(err).Str("container", c.ID).Msg("pause failed; container runs UNFILTERED")
 			r.record(c, origin, true, pol, "failed:"+reason)
 			return
 		}
+		r.setStatus(c.ID, "paused")
+		r.paused[c.ID] = true
+		r.saveState()
 	}
-	r.paused[c.ID] = true
 	r.record(c, origin, true, pol, "paused:"+reason)
 }
 
@@ -271,12 +315,25 @@ func (r *Reconciler) resume(ctx context.Context, c docker.Container) {
 	if !r.paused[c.ID] {
 		return
 	}
-	if err := r.docker.Unpause(ctx, c.ID); err != nil {
-		r.log.Error().Err(err).Str("container", c.ID).Msg("unpause failed")
-		return
+	if c.Status == "paused" {
+		if err := r.docker.Unpause(ctx, c.ID); err != nil {
+			r.log.Error().Err(err).Str("container", c.ID).Msg("unpause failed")
+			return
+		}
+		r.setStatus(c.ID, "running")
+		r.log.Info().Str("container", c.ID).Msg("unpaused")
 	}
 	delete(r.paused, c.ID)
-	r.log.Info().Str("container", c.ID).Msg("unpaused")
+	r.saveState()
+}
+
+// setStatus keeps the cached container state in step with what blocky did,
+// so the next reconcile does not pause or unpause twice.
+func (r *Reconciler) setStatus(id, status string) {
+	if c, ok := r.running[id]; ok {
+		c.Status = status
+		r.running[id] = c
+	}
 }
 
 func (r *Reconciler) applyDetach(id string) {
