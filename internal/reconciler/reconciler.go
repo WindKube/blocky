@@ -1,35 +1,44 @@
-// Package reconciler bridges Docker events to the BPF manager.
+// Package reconciler bridges Docker events and the config store to the BPF
+// manager.
 //
-// On startup it lists running containers and attaches policy to those carrying
-// blocky.allowed-https-domains and/or blocky.allowed-ports. While running it
-// consumes the Docker event stream and updates BPF state in response.
+// It tracks running containers, feeds their labels to the Docker config
+// source, and attaches the effective policy the store resolves for each
+// container name. Store changes (YAML file edits, dashboard writes) trigger a
+// resync of every running container.
 package reconciler
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
 	"blocky/internal/bpf"
 	"blocky/internal/config"
+	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/docker"
 	"blocky/internal/netns"
-	"blocky/internal/policy"
 	"blocky/internal/types"
 	"github.com/rs/zerolog"
 )
 
 // Reconciler maintains the registry of attached containers and drives the BPF
-// manager from Docker events.
+// manager from Docker events and config changes.
 type Reconciler struct {
 	cfg      config.Config
 	log      zerolog.Logger
 	docker   docker.Client
 	bpf      *bpf.Manager
 	dnsCache *dnscache.Cache
+	store    *configsrc.Store
+	labels   *configsrc.DockerLabels
+	changes  <-chan struct{}
+
+	// running is only touched from the Run goroutine.
+	running map[string]docker.Container
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -38,15 +47,20 @@ type Reconciler struct {
 
 // New builds a Reconciler. dnsCache may be nil — when supplied, its per-container
 // entries are forgotten on detach so a recycled ifindex never surfaces a stale
-// IP→domain mapping from a previous container.
+// IP→domain mapping from a previous container. labels must be one of store's
+// sources.
 func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manager,
-	dnsCache *dnscache.Cache) *Reconciler {
+	dnsCache *dnscache.Cache, store *configsrc.Store, labels *configsrc.DockerLabels) *Reconciler {
 	return &Reconciler{
 		cfg:       cfg,
 		log:       log,
 		docker:    dc,
 		bpf:       bm,
 		dnsCache:  dnsCache,
+		store:     store,
+		labels:    labels,
+		changes:   store.Subscribe(),
+		running:   map[string]docker.Container{},
 		byID:      map[string]*types.Container{},
 		byIfindex: map[int]string{},
 	}
@@ -86,8 +100,10 @@ func (r *Reconciler) seed(ctx context.Context) error {
 	}
 	r.log.Info().Int("count", len(containers)).Msg("seeding from running containers")
 	for _, c := range containers {
-		r.applyAttach(ctx, c)
+		r.running[c.ID] = c
 	}
+	r.labels.Set(containers)
+	r.reconcileAll()
 	return nil
 }
 
@@ -97,6 +113,8 @@ func (r *Reconciler) consumeEvents(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-r.changes:
+			r.reconcileAll()
 		case e, ok := <-events:
 			if !ok {
 				return errors.New("docker events channel closed")
@@ -113,72 +131,71 @@ func (r *Reconciler) consumeEvents(ctx context.Context) error {
 
 func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 	switch e.Action {
-	case "start":
+	case "start", "update":
 		c, err := r.docker.Inspect(ctx, e.ID)
 		if err != nil {
-			r.log.Warn().Err(err).Str("id", e.ID).Msg("inspect failed on start")
+			r.log.Warn().Err(err).Str("id", e.ID).Str("action", e.Action).Msg("inspect failed")
 			return
 		}
-		r.applyAttach(ctx, c)
-	case "update":
-		c, err := r.docker.Inspect(ctx, e.ID)
-		if err != nil {
-			return
-		}
-		r.applyAttach(ctx, c)
+		r.running[c.ID] = c
+		r.labels.Upsert(c)
+		r.reconcile(c)
 	case "die", "destroy":
+		delete(r.running, e.ID)
+		r.labels.Remove(e.ID)
 		r.applyDetach(e.ID)
 	}
 }
 
-func (r *Reconciler) applyAttach(_ context.Context, c docker.Container) {
-	// blocky.enabled is the opt-in marker. Without it we don't manage the
-	// container at all — no record, no BPF attach. This matches what an
-	// operator expects: a vanilla container should be invisible to blocky
-	// unless they've explicitly opted in.
-	if !policy.IsEnabled(c.Labels[policy.LabelKeyEnabled]) {
-		return
+func (r *Reconciler) reconcileAll() {
+	for _, c := range r.running {
+		r.reconcile(c)
 	}
+}
 
-	domainsLabel := c.Labels[policy.LabelKeyDomains]
-	portsLabel := c.Labels[policy.LabelKeyPorts]
+// reconcile applies the effective policy for one running container. A
+// container no source defines is not managed at all (no record, no BPF).
+func (r *Reconciler) reconcile(c docker.Container) {
+	obj, ok := r.store.Resolve(c.Name)
+	if !ok {
+		r.applyDetach(c.ID)
+		return
+	}
+	origin := string(obj.Origin)
 
-	pol, err := policy.ParseDomains(domainsLabel, r.cfg.MaxRulesPerContainer)
+	pol, err := obj.Policy(r.cfg.MaxRulesPerContainer)
 	if err != nil {
-		r.log.Warn().Err(err).Str("container", c.ID).Str("label", domainsLabel).
-			Msg("invalid blocky.allowed-https-domains; skipping")
-		r.record(c, false, types.Policy{}, "skipped:invalid-label")
+		status := "skipped:invalid-config"
+		if obj.Origin == configsrc.OriginDocker {
+			status = "skipped:invalid-label"
+		}
+		r.log.Warn().Err(err).Str("container", c.ID).Str("origin", origin).
+			Msg("invalid policy; skipping")
+		r.applyDetach(c.ID)
+		r.record(c, origin, false, types.Policy{}, status)
 		return
-	}
-	ports, err := policy.ParsePorts(portsLabel)
-	if err != nil {
-		r.log.Warn().Err(err).Str("container", c.ID).Str("label", portsLabel).
-			Msg("invalid blocky.allowed-ports; skipping")
-		r.record(c, false, types.Policy{}, "skipped:invalid-label")
-		return
-	}
-	pol.Ports = ports
-	// blocky.enabled=true with no rule labels ⇒ observe-only mode: BPF still
-	// attaches and every flow surfaces in the UI, but nothing is dropped.
-	if !pol.HasRules() {
-		pol.Observe = true
 	}
 	if c.PID <= 0 {
 		r.log.Warn().Str("container", c.ID).Msg("container has no PID; skipping")
-		r.record(c, false, types.Policy{}, "skipped:no-pid")
+		r.applyDetach(c.ID)
+		r.record(c, origin, false, types.Policy{}, "skipped:no-pid")
+		return
+	}
+	if cur, ok := r.Get(c.ID); ok && cur.Status == "active" && cur.Origin == origin &&
+		reflect.DeepEqual(cur.Policy, pol) {
 		return
 	}
 
 	ifindex, err := netns.FindHostVethIfindex(c.PID)
 	if err != nil {
 		r.log.Warn().Err(err).Str("container", c.ID).Msg("veth lookup failed; skipping")
-		r.record(c, true, pol, "failed:veth-not-found")
+		r.record(c, origin, true, pol, "failed:veth-not-found")
 		return
 	}
 	if err := r.bpf.Attach(ifindex, pol); err != nil {
 		r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
 			Msg("bpf attach failed")
-		r.record(c, true, pol, "failed:bpf-attach-failed")
+		r.record(c, origin, true, pol, "failed:bpf-attach-failed")
 		return
 	}
 
@@ -189,6 +206,7 @@ func (r *Reconciler) applyAttach(_ context.Context, c docker.Container) {
 		Image:     c.Image,
 		HasPolicy: true,
 		Policy:    pol,
+		Origin:    origin,
 		Ifindex:   ifindex,
 		Status:    "active",
 		CreatedAt: c.Created,
@@ -203,7 +221,7 @@ func (r *Reconciler) applyAttach(_ context.Context, c docker.Container) {
 	r.mu.Unlock()
 
 	r.log.Info().Str("container", c.ID).Str("name", c.Name).Int("ifindex", ifindex).
-		Strs("exact", pol.Exact).Strs("suffix", pol.Suffix).
+		Str("origin", origin).Strs("exact", pol.Exact).Strs("suffix", pol.Suffix).
 		Uints16("ports", pol.Ports).Msg("attached")
 }
 
@@ -232,14 +250,21 @@ func (r *Reconciler) applyDetach(id string) {
 	r.log.Info().Str("container", id).Int("ifindex", rec.Ifindex).Msg("detached")
 }
 
-func (r *Reconciler) record(c docker.Container, hasPolicy bool, p types.Policy, status string) {
+func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p types.Policy, status string) {
 	r.mu.Lock()
+	// Keep a previous attachment's ifindex so a later detach still clears it.
+	ifindex := 0
+	if old, ok := r.byID[c.ID]; ok {
+		ifindex = old.Ifindex
+	}
 	r.byID[c.ID] = &types.Container{
 		ID:        c.ID,
 		Name:      c.Name,
 		Image:     c.Image,
 		HasPolicy: hasPolicy,
 		Policy:    p,
+		Origin:    origin,
+		Ifindex:   ifindex,
 		Status:    status,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),

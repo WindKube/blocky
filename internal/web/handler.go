@@ -11,7 +11,8 @@
 //     filter rail.
 //   - DNS at        `/dns`           — chart + UDP/53 live table + IP→domain
 //     cache snapshot.
-//   - Rules at      `/rules`         — read-only allow-list view.
+//   - Rules at      `/rules`         — policies from every config source,
+//     with create/edit/delete for dashboard-owned ones.
 //   - Settings at   `/settings`      — read-only environment configuration.
 //
 // All live updates flow through one `/ws` endpoint that subscribes to the
@@ -21,14 +22,18 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	dnscache "blocky/internal/dns"
 	"blocky/internal/config"
+	"blocky/internal/configsrc"
+	dnscache "blocky/internal/dns"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"blocky/internal/web/views"
@@ -45,11 +50,13 @@ type Handler struct {
 	rec   *reconciler.Reconciler
 	cache *dnscache.Cache
 	cfg   config.Config
+	store *configsrc.Store
 }
 
 // New builds a Handler. All collaborators are required.
-func New(log zerolog.Logger, hub *tap.Hub, rec *reconciler.Reconciler, cache *dnscache.Cache, cfg config.Config) *Handler {
-	return &Handler{log: log, hub: hub, rec: rec, cache: cache, cfg: cfg}
+func New(log zerolog.Logger, hub *tap.Hub, rec *reconciler.Reconciler, cache *dnscache.Cache,
+	cfg config.Config, store *configsrc.Store) *Handler {
+	return &Handler{log: log, hub: hub, rec: rec, cache: cache, cfg: cfg, store: store}
 }
 
 // Register mounts the dashboard routes on the gin engine.
@@ -61,6 +68,10 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/dns", h.DNSPage)
 	r.GET("/dns/cache", h.CacheSnapshot)
 	r.GET("/rules", h.RulesPage)
+	writes := r.Group("/rules", sameOrigin(http.NewCrossOriginProtection()))
+	writes.POST("", h.CreateRule)
+	writes.POST("/:name", h.UpdateRule)
+	writes.POST("/:name/delete", h.DeleteRule)
 	r.GET("/settings", h.SettingsPage)
 	r.GET("/overview", h.Overview)
 	r.GET("/ws", h.WS)
@@ -135,8 +146,10 @@ func (h *Handler) DNSPage(c *gin.Context) {
 
 // RulesPage serves /rules.
 func (h *Handler) RulesPage(c *gin.Context) {
-	cs := h.rec.Snapshot()
-	sort.Slice(cs, func(i, j int) bool { return cs[i].Name < cs[j].Name })
+	status := map[string]string{}
+	for _, ct := range h.rec.Snapshot() {
+		status[ct.Name] = ct.Status
+	}
 	render(c, views.Rules(views.RulesData{
 		Meta: views.PageMeta{
 			View:   "rules",
@@ -144,8 +157,83 @@ func (h *Handler) RulesPage(c *gin.Context) {
 			Crumbs: h.crumbs(),
 			Range:  rangeOf(c),
 		},
-		Containers: cs,
+		Entries:  h.store.Entries(),
+		Status:   status,
+		Writable: h.store.Writable(configsrc.OriginUI),
+		Notice:   c.Query("ok"),
+		Error:    c.Query("error"),
 	}))
+}
+
+// CreateRule handles the dashboard's "new policy" form.
+func (h *Handler) CreateRule(c *gin.Context) {
+	o, err := ruleFromForm(c, c.PostForm("name"))
+	if err == nil {
+		err = h.store.Create(c.Request.Context(), configsrc.OriginUI, o)
+	}
+	h.ruleRedirect(c, o.Name, "created", err)
+}
+
+// UpdateRule handles the edit form of a dashboard-owned policy.
+func (h *Handler) UpdateRule(c *gin.Context) {
+	o, err := ruleFromForm(c, c.Param("name"))
+	if err == nil {
+		err = h.store.Update(c.Request.Context(), configsrc.OriginUI, o)
+	}
+	h.ruleRedirect(c, o.Name, "updated", err)
+}
+
+// DeleteRule deletes a dashboard-owned policy.
+func (h *Handler) DeleteRule(c *gin.Context) {
+	name := c.Param("name")
+	err := h.store.Delete(c.Request.Context(), configsrc.OriginUI, name)
+	h.ruleRedirect(c, name, "deleted", err)
+}
+
+func (h *Handler) ruleRedirect(c *gin.Context, name, verb string, err error) {
+	q := url.Values{}
+	if err != nil {
+		var ro *configsrc.ReadOnlyError
+		if !errors.As(err, &ro) && !errors.Is(err, configsrc.ErrInvalid) &&
+			!errors.Is(err, configsrc.ErrExists) && !errors.Is(err, configsrc.ErrNotFound) {
+			h.log.Error().Err(err).Str("name", name).Msg("rule write failed")
+		}
+		q.Set("error", err.Error())
+	} else {
+		q.Set("ok", fmt.Sprintf("%s %s", name, verb))
+	}
+	c.Redirect(http.StatusSeeOther, "/rules?"+q.Encode())
+}
+
+// sameOrigin rejects cross-site form posts so another web page can't change
+// policies through the user's browser.
+func sameOrigin(cop *http.CrossOriginProtection) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := cop.Check(c.Request); err != nil {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Next()
+	}
+}
+
+// ruleFromForm reads domains and ports as comma/whitespace-separated lists.
+func ruleFromForm(c *gin.Context, name string) (configsrc.Object, error) {
+	o := configsrc.Object{Name: strings.TrimSpace(name), Domains: splitList(c.PostForm("domains"))}
+	for _, p := range splitList(c.PostForm("ports")) {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return o, fmt.Errorf("%w: port %q is not a number", configsrc.ErrInvalid, p)
+		}
+		o.Ports = append(o.Ports, n)
+	}
+	return o, nil
+}
+
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	})
 }
 
 // SettingsPage serves /settings.

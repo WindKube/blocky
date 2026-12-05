@@ -27,6 +27,7 @@
 #   /sys/fs/bpf           BPFFS — currently unused (we don't pin maps), but
 #                         mounted so future pin support works without a
 #                         compose change.
+#   blocky-data           BLOCKY_DATA_DIR: policies created in the dashboard.
 
 services:
   blocky:
@@ -56,6 +57,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /sys/kernel/btf:/sys/kernel/btf:ro
       - /sys/fs/bpf:/sys/fs/bpf
+      - blocky-data:/var/lib/blocky
 
     environment:
       BLOCKY_API_ADDR: "0.0.0.0:8080"
@@ -73,3 +75,6 @@ services:
       timeout: 2s
       retries: 3
       start_period: 5s
+
+volumes:
+  blocky-data:

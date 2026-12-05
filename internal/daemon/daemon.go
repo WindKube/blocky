@@ -8,10 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"time"
 
 	"blocky/internal/api"
 	"blocky/internal/bpf"
 	"blocky/internal/config"
+	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/docker"
 	"blocky/internal/reconciler"
@@ -59,9 +62,29 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	flowCache := tap.NewFlowCache(cfg.FlowCacheSize)
 	do.ProvideValue(i, flowCache)
 
-	// Reconciler: docker events → bpf attach/detach; also forgets DNS cache
-	// entries on detach so a reused ifindex doesn't surface stale mappings.
-	rec := reconciler.New(cfg, log, dc, bpfMgr, dnsCache)
+	// Config store: merges policy objects from every source. The REST API
+	// layer registers its own configsrc.NewLocal(configsrc.OriginAPI, ...).
+	labels := configsrc.NewDockerLabels()
+	sources := []configsrc.Source{
+		labels,
+		configsrc.NewLocal(configsrc.OriginUI, filepath.Join(cfg.DataDir, "ui-policies.json")),
+	}
+	if cfg.ConfigFile != "" {
+		sources = append(sources, configsrc.NewFile(cfg.ConfigFile, 2*time.Second))
+	}
+	store, err := configsrc.NewStore(log, cfg.MaxRulesPerContainer, sources...)
+	if err != nil {
+		return fmt.Errorf("config store: %w", err)
+	}
+	if err := store.Start(ctx); err != nil {
+		return fmt.Errorf("config store: %w", err)
+	}
+	do.ProvideValue(i, store)
+
+	// Reconciler: docker events + config changes → bpf attach/detach; also
+	// forgets DNS cache entries on detach so a reused ifindex doesn't surface
+	// stale mappings.
+	rec := reconciler.New(cfg, log, dc, bpfMgr, dnsCache, store, labels)
 	do.ProvideValue(i, rec)
 
 	// Tap hub: flow events + dns-resolved events → fan-out to WS subscribers.
@@ -69,7 +92,7 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	do.ProvideValue(i, hub)
 
 	// HTTP/WS server.
-	srv := api.New(cfg, log, rec, hub, dnsCache, flowCache)
+	srv := api.New(cfg, log, rec, hub, dnsCache, flowCache, store)
 	do.ProvideValue(i, srv)
 
 	log.Info().Str("api_addr", cfg.APIAddr).Str("docker_host", cfg.DockerHost).
