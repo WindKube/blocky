@@ -42,6 +42,27 @@ func TestAllowBlockFromLiveTraffic(t *testing.T) {
 		mu.Unlock()
 		_ = dl.Accept()
 	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			mu.Lock()
+			t.Logf("dialogs: %q", dialogs)
+			mu.Unlock()
+			problems.mu.Lock()
+			t.Logf("page problems: %q", problems.list)
+			problems.mu.Unlock()
+		}
+	})
+	page.On("request", func(r pw.Request) {
+		if r.Method() == "POST" {
+			body, _ := r.PostData()
+			t.Logf("POST %s %s", r.URL(), body)
+		}
+	})
+	page.On("response", func(r pw.Response) {
+		if r.Request().Method() == "POST" {
+			t.Logf("POST %s → %d", r.URL(), r.Status())
+		}
+	})
 	goTo(t, page, d.URL+"/traffic")
 	must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(c.Name))
 
@@ -59,6 +80,8 @@ func TestAllowBlockFromLiveTraffic(t *testing.T) {
 	expect(t, "enforced", c.HTTPS(t, blocked, true), false)
 	expect(t, "allowed name", c.HTTPS(t, allowed, true), true)
 
+	html, _ := ctl.Evaluate("e => e.outerHTML", nil)
+	t.Logf("control before allow: %v", html)
 	must(t, button("allow").Click())
 	must(t, expectPW.Locator(toast).ToContainText("Allowed "+blocked))
 	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "allowed"))
