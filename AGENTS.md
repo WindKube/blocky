@@ -6,6 +6,7 @@
 - Dependabot patch/minor PRs merge only after CI passes: `dependabot-auto-merge.yml` waits for the `ci` run on the PR's head commit and then squash-merges that exact commit. If that run fails and a re-run passes, re-run the auto-merge job too.
 - bpf2go output (`internal/bpf/blockybpf_*_bpfel.{go,o}`) is gitignored: run `go generate ./...` before `go build`, `go vet` or golangci-lint, or `internal/bpf` fails to type-check.
 - No clang locally? For type-checking only, a gitignored `internal/bpf/blockybpf_<arch>_bpfel.go` stub declaring `blockyBPFObjects`, `loadBlockyBPFObjects` and the `blockyBPF*T` key/value structs is enough for `go build`/`go vet`/unit tests. Never commit it.
+- No root and no Docker: `apt-get download clang-18 libclang-cpp18 libllvm18 libclang-common-18-dev llvm-18 llvm-18-linker-tools libclang1-18 libbpf-dev`, `dpkg -x` each into one dir, and put wrappers named `clang` (adding `-I<dir>/usr/include`) and `llvm-strip` on PATH that set `LD_LIBRARY_PATH` to its `usr/lib/<triplet>` and `usr/lib/llvm-18/lib`; `go generate ./...` then builds the real bindings.
 - `blocky.c` needs clang >= 18. Debian bookworm's clang-14 fails (the Dockerfile pulls clang-18 from apt.llvm.org); Ubuntu 24.04's default apt `clang` is 18 and works.
 - `internal/web/static/tailwind.css` is committed but built with the `latest` tailwind release, so it is not reproducible and CI does not drift-check it.
 
@@ -39,6 +40,8 @@
 
 - `Object.Observe` keeps rules unenforced (not a label). Every path that rebuilds an Object from input (rule form checkbox, API `PolicySpec.observe`) must carry it, or an edit silently switches the policy to enforce.
 - Allow/block from live traffic is `Store.Edit` (read-modify-write under the store lock, ReadOnlyError if the policy in effect isn't the actor's to edit, nil result deletes) with `Object.Allow/Block`. `Object.Passes` mirrors `blocky_egress` (legacy DNS+443 vs port-list mode); change it with the datapath.
+- CIDR rules (`allowed-cidrs`): only Docker labels are stored canonical; file/API/ui objects keep what was written (a bare IP is a /32). Compare with `sameCIDR`/`inCIDRs`, never string equality. `policy.ParseCIDRs` rejects /0, host bits set and IPv6.
+- An IP `Target` is the flow's address, port *and* protocol (`ip:A.B.C.D:N/tcp`): `Passes` = in a CIDR or passes by port, except tcp/443 under a port list with names (no SNI on that row, so the datapath drops it); `Allow` adds the /32; `Block` gives `ErrNotListed` when the port lets it through anyway or only a wider range lists it. Adding a port to any port-less object with rules (domains or CIDRs) is `ErrModeChange`: it would drop legacy DNS-to-resolvers.
 
 ## BPF policy maps (`internal/bpf`)
 
@@ -57,6 +60,8 @@
 - Quarantine needs the veth. Without one the reconciler `docker pause`s the container (`paused:veth-not-found`, `paused:unfilterable-interface` for host netns, macvlan/ipvlan or overlay networks (their veth peer is in the overlay sandbox netns), `paused:shared-netns` for `container:` mode, also `paused:bpf-attach-failed`) and unpauses it once no policy applies; only a failed pause leaves it running (`failed:*`). The IDs blocky paused itself are persisted in `$BLOCKY_DATA_DIR/reconciler-state.json` so a restart can still unpause them; a container someone else paused is shown as `paused:*` but never adopted or unpaused. Pause decisions use the cached `State.Status` (`setStatus` updates it after blocky's own pause/unpause), so a container unpaused behind blocky's back (`unpause` event, or while the daemon was down) is paused again. `--network none` is skipped.
 - No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).
 - DNS answers: CoreDNS and other miekg/dns servers don't compress, so an answer's NAME is the question's name written out. `resp_answer_cb` accepts that or a compression pointer and stops at any other inline name (e.g. a CNAME target). Without it, nothing from those servers reaches the IP→name cache.
+- `policy_cidrs` is an LPM trie keyed `{prefixlen, gen, ip}`: prefixlen counts gen's 32 bits too (store 32 + bits, look up with 64). Value 1 = allow; other values are reserved for a future `except` (a longer deny prefix). `n_cidrs` took a pad byte of `policy_meta_t`, so the struct size and pinned-map compatibility are unchanged (old entries read 0).
+- The CIDR check runs after the ct lookup and before the port gate; a hit passes any port without SNI (`cidr-allowed`), except a UDP/53 query, which skips the gates but still goes through the QNAME parser. Legacy mode exempts tcp/443 only when the policy has names (or observes): a CIDR-only policy must not pass HTTPS to everyone.
 
 ## REST API and auth (`internal/api`, `internal/auth`)
 
@@ -90,13 +95,14 @@
 - Live rows are out-of-band swaps by the ws extension; `htmx:beforeSwap` never fires for them. Cancel `htmx:wsBeforeMessage` to drop them (pause).
 - WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
 - `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).
-- Observe-mode flows are all emitted as `allow` (`sni-allowed`/`port-allowed`); "would block" is computed from `Object.Passes`, never read from the event.
+- Observe-mode flows are all emitted as `allow` (`sni-allowed`/`port-allowed`/`cidr-allowed`); "would block" is computed from `Object.Passes`, never read from the event.
 - Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match), but only controls whose state changed: the store notifies on every Docker event (label resync), and a button replaced between mousedown and mouseup gets no click. Pause drops only messages starting with `<tbody`.
 - htmx-driven writes answer 200 with an error toast: htmx doesn't swap 4xx, and Chrome logs a 4xx as a console error, which the e2e `watch` reports.
 - Unavailable controls use `aria-disabled` (a `disabled` button shows no tooltip). Playwright treats `aria-disabled="true"` as disabled, so clicking one needs `Force`.
 - While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state), so a row prepended under the cursor can't put another row's button there.
 - The filter form fires `change` on blur even when nothing changed, and each `ws-send` clears and replays the table. app.js drops a send identical to the last one; without that, clicking a row button right after typing a filter removes the button between mousedown and mouseup and the click is lost (no dialog, no request).
 - Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
+- IP controls (`ip:A.B.C.D:PORT/PROTO`) appear only on flows without a domain target and not to port 53: a name rule is the better rule, and a resolver /32 is noise.
 
 ## Reconciler (`internal/reconciler`)
 

@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -93,6 +94,99 @@ func TestAllowBlockFromLiveTraffic(t *testing.T) {
 
 	mu.Lock()
 	if len(dialogs) != 2 || !strings.Contains(dialogs[0], "open HTTPS") || !strings.Contains(dialogs[1], "will be dropped") {
+		t.Errorf("confirmations: %q", dialogs)
+	}
+	mu.Unlock()
+	problems.mu.Lock()
+	defer problems.mu.Unlock()
+	for _, p := range problems.list {
+		t.Error(p)
+	}
+}
+
+func cidrs(want ...string) func(types.Container, bool) bool {
+	return func(c types.Container, found bool) bool {
+		return found && c.Status == "active" && slices.Equal(c.Policy.CIDRs, want)
+	}
+}
+
+// TestAllowBlockByIP sets CIDR rules through the API, then allows and blocks
+// the target's IP from the live view. The target serves HTTPS on 443 and
+// plain HTTP on 8080 from one IP, so an IP rule also opens HTTPS to any SNI.
+func TestAllowBlockByIP(t *testing.T) {
+	p := helpers.StartPeers(t)
+	c := helpers.StartClient(t, p, "blocky-e2e-ip", nil)
+	d := helpers.StartDaemon(t, helpers.Options{})
+	path := "/api/v1/policies/" + c.Name
+
+	wantStatus(t, d, http.MethodPut, path, `{"allowed_https_domains":["`+allowed+`"]}`, http.StatusCreated)
+	d.WaitContainer(t, c.Name, cidrs())
+	expect(t, "no cidr: http", c.HTTP(t), false)
+	expect(t, "no cidr: allowed name", c.HTTPS(t, allowed, true), true)
+
+	wantStatus(t, d, http.MethodPut, path, `{"allowed_https_domains":["`+allowed+`"],"allowed_cidrs":["`+p.TargetIP+`"]}`, http.StatusOK)
+	d.WaitContainer(t, c.Name, cidrs(p.TargetIP+"/32"))
+	expect(t, "api cidr: http", c.HTTP(t), true)
+	expect(t, "api cidr: any name to the ip", c.HTTPS(t, blocked, true), true)
+	d.WaitFlow(t, "cidr-allowed", flow(c.Name, types.VerdictAllow, types.ReasonCIDRAllowed, port(8080)))
+	if pol := getPolicy(t, d, path); !slices.Equal(pol.CIDRs, []string{p.TargetIP}) {
+		t.Fatalf("api policy: %+v", pol)
+	}
+	for _, bad := range []string{"0.0.0.0/0", "10.0.0.1/8", "fd00::/8"} {
+		wantStatus(t, d, http.MethodPut, path, `{"allowed_cidrs":["`+bad+`"]}`, http.StatusUnprocessableEntity)
+	}
+
+	wantStatus(t, d, http.MethodPut, path, `{"allowed_https_domains":["`+allowed+`"]}`, http.StatusOK)
+	d.WaitContainer(t, c.Name, cidrs())
+	expect(t, "cidr removed: http", c.HTTP(t), false)
+	expect(t, "cidr removed: blocked name", c.HTTPS(t, blocked, true), false)
+	expect(t, "cidr removed: allowed name", c.HTTPS(t, allowed, true), true)
+	d.WaitFlow(t, "http drop", flow(c.Name, types.VerdictDrop, types.ReasonNonTLSRestricted, port(8080)))
+
+	page := newPage(t, helpers.StartBrowser(t))
+	problems := watch(page, d.URL)
+	var dialogs []string
+	var mu sync.Mutex
+	page.On("dialog", func(dl pw.Dialog) {
+		mu.Lock()
+		dialogs = append(dialogs, dl.Message())
+		mu.Unlock()
+		_ = dl.Accept()
+	})
+	goTo(t, page, d.URL+"/traffic")
+	must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(c.Name))
+
+	ctl := page.Locator("#flow-rows .pctl[data-target='ip:" + p.TargetIP + ":8080/tcp']").First()
+	button := func(verb string) pw.Locator {
+		return ctl.GetByRole("button", pw.LocatorGetByRoleOptions{Name: verb + " " + p.TargetIP + " for " + c.Name, Exact: pw.Bool(true)})
+	}
+	toast := page.Locator("#policy-toast")
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "blocked"))
+
+	must(t, button("allow").Click())
+	must(t, expectPW.Locator(toast).ToContainText("Allowed "+p.TargetIP))
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "allowed"))
+	d.WaitContainer(t, c.Name, cidrs(p.TargetIP+"/32"))
+	expect(t, "allowed from the live view", c.HTTP(t), true)
+	if pol := getPolicy(t, d, path); pol.Origin != "api" || !slices.Equal(pol.CIDRs, []string{p.TargetIP + "/32"}) {
+		t.Fatalf("after allow, the api policy keeps its origin: %+v", pol)
+	}
+
+	must(t, button("block").Click())
+	must(t, expectPW.Locator(toast).ToContainText("Blocked "+p.TargetIP))
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "blocked"))
+	d.WaitContainer(t, c.Name, cidrs())
+	expect(t, "blocked from the live view", c.HTTP(t), false)
+	expect(t, "name still allowed", c.HTTPS(t, allowed, true), true)
+
+	must(t, toast.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Undo"}).Click())
+	must(t, expectPW.Locator(toast).ToContainText("Undone"))
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "allowed"))
+	d.WaitContainer(t, c.Name, cidrs(p.TargetIP+"/32"))
+	expect(t, "after undo", c.HTTP(t), true)
+
+	mu.Lock()
+	if len(dialogs) != 2 || !strings.Contains(dialogs[1], "will be dropped") {
 		t.Errorf("confirmations: %q", dialogs)
 	}
 	mu.Unlock()

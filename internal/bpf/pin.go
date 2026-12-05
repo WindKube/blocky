@@ -15,7 +15,7 @@ import (
 
 // pinnedMaps survive a daemon restart together with the links, so the
 // programs left attached keep enforcing and open flows keep their verdicts.
-var pinnedMaps = []string{"policy_meta", "policy_exact", "policy_suffix", "policy_ports", "policy_resolvers", "policy_inbound", "ct"}
+var pinnedMaps = []string{"policy_meta", "policy_exact", "policy_suffix", "policy_ports", "policy_resolvers", "policy_inbound", "policy_cidrs", "ct"}
 
 // Cleanup detaches everything a stopped daemon left attached by removing
 // its pins. Links still held open by a running daemon go when it exits.
@@ -206,6 +206,17 @@ func (m *Manager) restoreGens() error {
 		if !update(ik.Gen, func(g *generation) { g.inbound = append(g.inbound, ik) }) {
 			k := ik
 			stale = append(stale, mapKey{m.objs.PolicyInbound, &k})
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	var lk blockyBPFCidrKeyT
+	it = m.objs.PolicyCidrs.Iterate()
+	for it.Next(&lk, &one) {
+		if !update(lk.Gen, func(g *generation) { g.cidrs = append(g.cidrs, lk) }) {
+			k := lk
+			stale = append(stale, mapKey{m.objs.PolicyCidrs, &k})
 		}
 	}
 	if err := it.Err(); err != nil {

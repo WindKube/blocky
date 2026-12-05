@@ -3,12 +3,13 @@
 // blocky BPF program — TC clsact egress filter for per-container SNI policy.
 //
 // Map design (storing names as VALUES, not embedded in KEYS, keeps loops simple):
-//   policy_meta[ifindex]              = {mode, n_exact, n_suffix, n_ports, observe, gen}
+//   policy_meta[ifindex]              = {mode, n_exact, n_suffix, n_ports, observe, n_cidrs, gen}
 //   policy_exact[{gen, idx}]          = {len, name}
 //   policy_suffix[{gen, idx}]         = {len, name}
 //   policy_ports[{gen, port}]         = 1
 //   policy_resolvers[{gen, ip}]       = 1   DNS servers allowed when n_ports == 0
 //   policy_inbound[{gen, port, proto}] = 1  exposed ports inbound flows may use
+//   policy_cidrs[{gen, ip}/32+len]    = 1   LPM_TRIE: any flow to the range passes
 //   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict}  LRU_HASH, BLOCKY_CT_MAP_SIZE
 //   events                                                            RINGBUF 256 KiB
 //
@@ -37,6 +38,7 @@
 #define MAX_PORTS        16
 #define MAX_RESOLVERS    8
 #define MAX_INBOUND      64
+#define MAX_CIDRS        64
 /* Practical hostname cap. RFC permits 253; we limit to 31 so the loops fit
  * the BPF verifier's 1M-insn budget. Real SNIs (e.g. www.googleapis.com) are
  * comfortably under this. */
@@ -63,6 +65,7 @@
 #define REASON_QUARANTINED        10
 #define REASON_IPV6_BLOCKED       11
 #define REASON_DNS_BLOCKED        12
+#define REASON_CIDR_ALLOWED       13
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -72,7 +75,8 @@ struct policy_meta_t {
     __u8 n_suffix;
     __u8 n_ports;   /* 0 = legacy mode (DNS+443 hardcoded); >0 = port allowlist */
     __u8 observe;   /* 1 = observe-only: emit but never drop */
-    __u8 _pad[3];
+    __u8 n_cidrs;
+    __u8 _pad[2];
     __u32 gen;
 };
 
@@ -92,6 +96,13 @@ struct inbound_key_t {
     __u16 port;
     __u8  proto;
     __u8  _pad;
+};
+
+/* LPM key: prefixlen counts gen (always all 32 bits) plus the CIDR's bits. */
+struct cidr_key_t {
+    __u32 prefixlen;
+    __u32 gen;
+    __u32 ip;   /* network byte order, as iphdr->daddr */
 };
 
 struct rule_key_t {
@@ -199,6 +210,16 @@ struct {
     __uint(max_entries, 4096 * MAX_INBOUND);
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_inbound SEC(".maps");
+
+/* Value 1 = allow. Other values are reserved (a future "except" would be a
+ * longer deny prefix; longest match wins). */
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __type(key, struct cidr_key_t);
+    __type(value, __u8);
+    __uint(max_entries, 4096 * MAX_CIDRS);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+} policy_cidrs SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -818,11 +839,27 @@ int blocky_egress(struct __sk_buff *skb)
         }
     }
 
+    /* A CIDR rule allows any flow to its range, before the port gate and
+     * SNI. DNS queries still go on to the QNAME parser below. */
+    int cidr_ok = 0;
+    if (m->n_cidrs > 0) {
+        struct cidr_key_t lk = { .prefixlen = 64, .gen = m->gen, .ip = dip };
+        __u8 *cv = bpf_map_lookup_elem(&policy_cidrs, &lk);
+        cidr_ok = cv && *cv == 1;
+    }
+    if (cidr_ok && !is_dns_query) {
+        emit(ifindex, sip, dip, sport, dport, proto,
+             VERDICT_ALLOW, REASON_CIDR_ALLOWED, 0, 0);
+        ct_put(&ck, VERDICT_ALLOW);
+        return TC_ACT_OK;
+    }
+
     /* Port gate. n_ports == 0 keeps the legacy hard-coded DNS/443 path
      * (backwards compatible with single-label deployments). In observe mode
      * every otherwise-blocked decision becomes an emit-and-allow so the
-     * operator can see what the container is doing without breaking it. */
-    if (m->n_ports > 0) {
+     * operator can see what the container is doing without breaking it.
+     * A DNS query to an allowed range skips both. */
+    if (!cidr_ok && m->n_ports > 0) {
         struct port_key_t pk = { .gen = m->gen, .port = dport };
         if (!bpf_map_lookup_elem(&policy_ports, &pk)) {
             if (m->observe) {
@@ -836,7 +873,7 @@ int blocky_egress(struct __sk_buff *skb)
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
-    } else {
+    } else if (!cidr_ok) {
         /* Legacy mode rejects anything that isn't DNS or TCP/443. DNS is
          * exempt only towards the container's own resolvers, or port 53
          * would carry any protocol to any host. The DNS branches fall
@@ -852,7 +889,9 @@ int blocky_egress(struct __sk_buff *skb)
                 return TC_ACT_SHOT;
             }
         }
-        int is_https = (proto == IPPROTO_TCP && dport == 443);
+        /* Without names (a CIDR-only policy) HTTPS is not exempt either. */
+        int is_https = (proto == IPPROTO_TCP && dport == 443 &&
+                        ((m->n_exact + m->n_suffix) > 0 || m->observe));
         if (!is_dns && !is_https) {
             if (m->observe) {
                 emit(ifindex, sip, dip, sport, dport, proto,

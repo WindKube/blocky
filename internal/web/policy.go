@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"net/netip"
 	"strconv"
 
 	"blocky/internal/configsrc"
@@ -17,10 +18,10 @@ import (
 )
 
 // flowTargets lists what a policy could allow or block for ev: the SNI of
-// an HTTPS flow, the destination port of the others. A DNS flow gets both
-// its queried name (for HTTPS to it) and port 53, which a port list gates.
-// Never the IP: policies have no IP rules, and a name rule covers every IP
-// the name resolves to.
+// an HTTPS flow, the destination port and IP of the others. A DNS flow gets
+// both its queried name (for HTTPS to it) and port 53, which a port list
+// gates, but not the resolver's IP. A flow with an SNI gets no IP target: a
+// name rule covers every IP the name resolves to.
 func flowTargets(ev types.FlowEvent) []configsrc.Target {
 	if ev.ContainerName == "" || !configsrc.ValidName(ev.ContainerName) || ev.DstPort == 0 {
 		return nil
@@ -29,12 +30,18 @@ func flowTargets(ev types.FlowEvent) []configsrc.Target {
 	named := ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53
 	t, err := configsrc.ParseTarget("domain:" + ev.Name)
 	switch {
-	case !named || err != nil:
-		return []configsrc.Target{port}
-	case ev.DstPort == 53:
+	case named && err == nil && ev.DstPort == 53:
 		return []configsrc.Target{t, port}
+	case named && err == nil:
+		return []configsrc.Target{t}
+	case ev.DstPort == 53:
+		return []configsrc.Target{port}
 	}
-	return []configsrc.Target{t}
+	ip, err := netip.ParseAddr(ev.DstIP)
+	if err == nil && ip.Is4() && !ip.IsUnspecified() && (ev.Protocol == "tcp" || ev.Protocol == "udp") {
+		return []configsrc.Target{port, {IP: ip, Port: port.Port, Proto: ev.Protocol}}
+	}
+	return []configsrc.Target{port}
 }
 
 func ctlKey(container string, t configsrc.Target) string {
@@ -47,10 +54,7 @@ func ctlKey(container string, t configsrc.Target) string {
 // as the store holds it now. The buttons run the same Allow/Block the write
 // does, so a button is only on when the write would change something.
 func (h *Handler) policyCtl(container string, t configsrc.Target) components.PolicyCtl {
-	c := components.PolicyCtl{Key: ctlKey(container, t), Container: container, Target: t.String(), Label: t.Domain}
-	if t.Domain == "" {
-		c.Label = ":" + strconv.Itoa(t.Port)
-	}
+	c := components.PolicyCtl{Key: ctlKey(container, t), Container: container, Target: t.String(), Label: targetLabel(t)}
 	cur, found := h.store.Resolve(container)
 	passes := cur.Passes(t)
 	switch {
@@ -112,6 +116,17 @@ func (h *Handler) action(cur configsrc.Object, found bool, t configsrc.Target, a
 	return a
 }
 
+// targetLabel names t in the controls; an IP control stands for its /32.
+func targetLabel(t configsrc.Target) string {
+	switch {
+	case t.Domain != "":
+		return t.Domain
+	case t.IP.IsValid():
+		return t.IP.String()
+	}
+	return ":" + strconv.Itoa(t.Port)
+}
+
 func edit(cur configsrc.Object, t configsrc.Target, allow bool) (configsrc.Object, error) {
 	if allow {
 		return cur.Allow(t)
@@ -123,6 +138,7 @@ func edit(cur configsrc.Object, t configsrc.Target, allow bool) (configsrc.Objec
 type ruleSet struct {
 	Domains []string `json:"d,omitempty"`
 	Ports   []int    `json:"p,omitempty"`
+	CIDRs   []string `json:"c,omitempty"`
 	Observe bool     `json:"o,omitempty"`
 }
 
@@ -130,7 +146,7 @@ func rulesJSON(o *configsrc.Object) string {
 	if o == nil {
 		return ""
 	}
-	b, _ := json.Marshal(ruleSet{Domains: o.Domains, Ports: o.Ports, Observe: o.Observe})
+	b, _ := json.Marshal(ruleSet{Domains: o.Domains, Ports: o.Ports, CIDRs: o.CIDRs, Observe: o.Observe})
 	return string(b)
 }
 
@@ -142,7 +158,7 @@ func parseRules(s string) (*configsrc.Object, error) {
 	if err := json.Unmarshal([]byte(s), &r); err != nil {
 		return nil, fmt.Errorf("%w: %v", configsrc.ErrInvalid, err)
 	}
-	return &configsrc.Object{Domains: r.Domains, Ports: r.Ports, Observe: r.Observe}, nil
+	return &configsrc.Object{Domains: r.Domains, Ports: r.Ports, CIDRs: r.CIDRs, Observe: r.Observe}, nil
 }
 
 // AllowTarget adds the posted target to a container's policy.
@@ -174,8 +190,8 @@ func (h *Handler) editTarget(c *gin.Context, allow bool) {
 		h.toastError(c, name, err)
 		return
 	}
-	label := t.Domain
-	if label == "" {
+	label := targetLabel(t)
+	if t.Domain == "" && !t.IP.IsValid() {
 		label = "port " + strconv.Itoa(t.Port)
 	}
 	if before != nil && before.SameRules(after) {
@@ -267,6 +283,6 @@ func (h *Handler) audit(c *gin.Context, name, change string, after configsrc.Obj
 	}
 	h.log.Info().Str("actor", string(configsrc.OriginUI)).Str("user", user).Str("remote", c.ClientIP()).
 		Str("container", name).Str("change", change).Str("origin", string(after.Origin)).
-		Strs("domains", after.Domains).Ints("ports", after.Ports).Bool("observe", after.Observe).
+		Strs("domains", after.Domains).Ints("ports", after.Ports).Strs("cidrs", after.CIDRs).Bool("observe", after.Observe).
 		Msg("policy changed from the dashboard")
 }

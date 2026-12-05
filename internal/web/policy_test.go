@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -44,8 +45,10 @@ func TestFlowTargets(t *testing.T) {
 	}{
 		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "tcp", DstPort: 443}, []string{"domain:a.test"}},
 		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "udp", DstPort: 53}, []string{"domain:a.test", "port:53"}},
-		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "tcp", DstPort: 8080}, []string{"port:8080"}},
-		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 443, DstIP: "10.0.0.1"}, []string{"port:443"}},
+		{types.FlowEvent{ContainerName: "web", Name: "a.test", Protocol: "tcp", DstPort: 8080, DstIP: "10.0.0.1"}, []string{"port:8080", "ip:10.0.0.1:8080/tcp"}},
+		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 443, DstIP: "10.0.0.1"}, []string{"port:443", "ip:10.0.0.1:443/tcp"}},
+		{types.FlowEvent{ContainerName: "web", Protocol: "udp", DstPort: 53, DstIP: "10.0.0.1"}, []string{"port:53"}},
+		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 8080, DstIP: "0.0.0.0"}, []string{"port:8080"}},
 		{types.FlowEvent{ContainerID: "abc", Name: "a.test", Protocol: "tcp", DstPort: 443}, nil},
 	} {
 		var got []string
@@ -81,6 +84,20 @@ func TestPolicyCtl(t *testing.T) {
 	c = h.policyCtl("ports", configsrc.Target{Port: 53})
 	if c.State != "blocked" || !c.Allow.On {
 		t.Errorf("dns on a port list without 53: %+v", c)
+	}
+
+	addr := configsrc.Target{IP: netip.MustParseAddr("10.0.0.9"), Port: 5432, Proto: "tcp"}
+	c = h.policyCtl("web", addr)
+	if c.State != "blocked" || !c.Allow.On || c.Block.On || c.Label != "10.0.0.9" || c.Target != "ip:10.0.0.9:5432/tcp" {
+		t.Errorf("unlisted ip: %+v", c)
+	}
+
+	if err := h.store.Create(ctx, configsrc.OriginUI, configsrc.Object{Name: "https", Domains: []string{"a.test"}, Ports: []int{53, 443}}); err != nil {
+		t.Fatal(err)
+	}
+	c = h.policyCtl("https", configsrc.Target{IP: netip.MustParseAddr("10.0.0.9"), Port: 443, Proto: "tcp"})
+	if c.State != "blocked" || !c.Allow.On || c.Block.On {
+		t.Errorf("sni-less https to an ip on a port list with names: %+v", c)
 	}
 
 	c = h.policyCtl("labelled", dom("a.test"))
@@ -135,6 +152,17 @@ func TestPolicyRoutes(t *testing.T) {
 	ok("/rules/web/block", "domain:c.test")
 	if o, _ := store.Resolve("web"); !slices.Equal(o.Domains, []string{"b.test"}) {
 		t.Fatalf("after block: %+v", o)
+	}
+	body = ok("/rules/web/allow", "ip:10.0.0.9:5432/tcp")
+	if o, _ := store.Resolve("web"); !slices.Equal(o.CIDRs, []string{"10.0.0.9/32"}) || !strings.Contains(body, "Allowed 10.0.0.9") {
+		t.Fatalf("after ip allow: %+v %s", o, body)
+	}
+	if !strings.Contains(body, `\&#34;c\&#34;:[\&#34;10.0.0.9/32\&#34;]`) {
+		t.Errorf("undo must carry the cidrs: %s", body)
+	}
+	ok("/rules/web/block", "ip:10.0.0.9:5432/tcp")
+	if o, _ := store.Resolve("web"); len(o.CIDRs) != 0 || !slices.Equal(o.Domains, []string{"b.test"}) {
+		t.Fatalf("after ip block: %+v", o)
 	}
 
 	for target, want := range map[string]string{

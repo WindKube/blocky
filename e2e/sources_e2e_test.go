@@ -18,6 +18,7 @@ type policy struct {
 	Name       string   `json:"name"`
 	Domains    []string `json:"allowed_https_domains"`
 	Ports      []int    `json:"allowed_ports"`
+	CIDRs      []string `json:"allowed_cidrs"`
 	Origin     string   `json:"origin"`
 	Active     bool     `json:"active"`
 	ShadowedBy string   `json:"shadowed_by"`

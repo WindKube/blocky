@@ -70,6 +70,7 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 		}
 		<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" aria-label="Allowed HTTPS domains" style={ inputStyle + "flex:2;" }/>
 		<input name="ports" value={ joinPorts(o.Ports) } placeholder="ports, e.g. 53, 443" aria-label="Allowed ports" style={ inputStyle + "flex:1;" }/>
+		<input name="cidrs" value={ strings.Join(o.CIDRs, ", ") } placeholder="IPs or CIDRs, e.g. 10.0.0.0/8" aria-label="Allowed CIDRs" title="Any flow to these IPv4 addresses or ranges is allowed, whatever the port or SNI" style={ inputStyle + "flex:1;" }/>
 		<label class="muted" style="display:flex; align-items:center; gap:4px; font-size:12px;" title="Emit what the rules would drop instead of dropping it">
 			<input type="checkbox" name="observe" value="true" checked?={ o.Observe }/>
 			observe only
@@ -127,13 +128,23 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 					</div>
 				</div>
 			}
-			if e.Observe && len(e.Domains)+len(e.Ports) > 0 {
+			if len(e.CIDRs) > 0 {
+				<div class="rule-group__row">
+					<span class="k">cidrs</span>
+					<div class="vs">
+						for _, c := range e.CIDRs {
+							<span class="label-chip mono"><span class="v">{ c }</span></span>
+						}
+					</div>
+				</div>
+			}
+			if e.Observe && e.HasRules() {
 				<div class="rule-group__row">
 					<span class="k">mode</span>
 					<div class="vs"><span class="badge is-info">observe · rules not enforced, would-be drops are emitted</span></div>
 				</div>
 			}
-			if len(e.Domains)+len(e.Ports) == 0 && e.Error == "" {
+			if !e.HasRules() && e.Error == "" {
 				<div class="rule-group__row">
 					<span class="k">mode</span>
 					<div class="vs"><span class="badge is-info">observe-only · all traffic allowed and emitted</span></div>

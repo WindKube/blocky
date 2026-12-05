@@ -108,6 +108,7 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	}
 	listen(t, hostIP, 53)
 	listen(t, otherIP, 53)
+	listen(t, otherIP, 9090)
 
 	check := func(step string, want map[int]bool) {
 		t.Helper()
@@ -144,6 +145,40 @@ func TestPolicySwapOnVeth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("gen 2 (9090)", map[int]bool{8080: false, 9090: true})
+
+	// A CIDR rule passes any port to its range; the rest still meets the
+	// port gate. Swapping the range must take effect at once.
+	cidrCheck := func(step string, host9090, other9090 bool) {
+		t.Helper()
+		check(step, map[int]bool{8080: true, 9090: host9090})
+		if got := connects(ns, otherIP, 9090); got != other9090 {
+			t.Errorf("%s: connect to %s:9090 = %v, want %v", step, otherIP, got, other9090)
+		}
+	}
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}, CIDRs: []string{otherIP + "/32"}}); err != nil {
+		t.Fatal(err)
+	}
+	cidrCheck("cidr "+otherIP+"/32", false, true)
+	waitEvent(t, m, "cidr-allowed", func(ev types.FlowEvent) bool {
+		return ev.DstIP == otherIP && ev.DstPort == 9090 && ev.Reason == types.ReasonCIDRAllowed
+	})
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}, CIDRs: []string{"10.200.0.0/30"}}); err != nil {
+		t.Fatal(err)
+	}
+	cidrCheck("cidr 10.200.0.0/30", true, true)
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}, CIDRs: []string{hostIP + "/32"}}); err != nil {
+		t.Fatal(err)
+	}
+	cidrCheck("cidr "+hostIP+"/32", true, false)
+	// Without a port list or names, only DNS to the resolvers and the
+	// ranges pass: not tcp/443, not other ports.
+	if err := m.Attach(host.Index, types.Policy{CIDRs: []string{otherIP + "/32"}, Resolvers: []string{hostIP}}); err != nil {
+		t.Fatal(err)
+	}
+	check("cidr only", map[int]bool{8080: false, 9090: false, 53: true})
+	if !connects(ns, otherIP, 9090) {
+		t.Errorf("cidr only: %s:9090 dropped", otherIP)
+	}
 
 	// No port list: DNS is exempt only towards the container's resolvers.
 	if err := m.Attach(host.Index, types.Policy{Exact: []string{"example.com"}, Resolvers: []string{hostIP}}); err != nil {
@@ -352,7 +387,7 @@ func TestPinnedStateSurvivesRestart(t *testing.T) {
 	}
 
 	pol := types.Policy{Exact: []string{"example.com"}, Suffix: []string{"example.org"}, Ports: []uint16{8080, 53},
-		Resolvers: []string{hostIP}, Inbound: []string{"7070/tcp", "7070/udp"}}
+		Resolvers: []string{hostIP}, Inbound: []string{"7070/tcp", "7070/udp"}, CIDRs: []string{otherIP + "/32", "10.201.0.0/16"}}
 	if err := m.Attach(host.Index, pol); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +398,7 @@ func TestPinnedStateSurvivesRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = mp.Close() }()
-		var meta [12]byte // policy_meta_t: 5 u8, 3 pad, u32 gen
+		var meta [12]byte // policy_meta_t: 6 u8, 2 pad, u32 gen
 		if err := mp.Lookup(uint32(host.Index), &meta); err != nil {
 			t.Fatal(err)
 		}

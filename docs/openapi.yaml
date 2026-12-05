@@ -69,6 +69,15 @@ components:
           format: uri
           readOnly: true
           type: string
+        allowed_cidrs:
+          description: IPv4 addresses or CIDR ranges any flow to which is allowed, whatever the port or SNI. A bare address is a /32. Host bits must be zero; 0.0.0.0/0 and IPv6 are rejected.
+          examples:
+            - - 10.0.0.0/8
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         allowed_https_domains:
           description: "Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering."
           examples:
@@ -357,6 +366,12 @@ components:
     Policy:
       additionalProperties: false
       properties:
+        cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         exact:
           items:
             type: string
@@ -409,6 +424,12 @@ components:
         active:
           description: This is the policy in effect for the name.
           type: boolean
+        allowed_cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         allowed_https_domains:
           items:
             type: string
@@ -458,6 +479,7 @@ components:
         - name
         - allowed_https_domains
         - allowed_ports
+        - allowed_cidrs
         - observe
         - origin
         - active
@@ -474,6 +496,15 @@ components:
           format: uri
           readOnly: true
           type: string
+        allowed_cidrs:
+          description: IPv4 addresses or CIDR ranges any flow to which is allowed, whatever the port or SNI. A bare address is a /32. Host bits must be zero; 0.0.0.0/0 and IPv6 are rejected.
+          examples:
+            - - 10.0.0.0/8
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         allowed_https_domains:
           description: "Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering."
           examples:

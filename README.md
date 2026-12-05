@@ -114,14 +114,15 @@ capability list if you want to drop `privileged`.
 ## Labels
 
 `blocky.enabled=true` is the opt-in marker. Without it, the container is
-ignored entirely — no BPF attach, no dashboard entry, no events. The two
-rule labels compose independently on top of `enabled`.
+ignored entirely — no BPF attach, no dashboard entry, no events. The rule
+labels compose independently on top of `enabled`.
 
 | Label                            | Description                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `blocky.enabled`                 | Required opt-in. Accepts `true`, `1`, `yes`, `on` (case-insensitive). Anything else means the container is not managed.      |
 | `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 entries, each ≤ 31 bytes. No `*.` wildcards (see below). |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
+| `blocky.allowed-cidrs`           | Destination allow-list: comma-separated IPv4 addresses (a /32) or CIDR ranges. Any flow to them passes, whatever the port or SNI. Max 64. |
 
 ### Policy modes
 
@@ -134,6 +135,15 @@ blocky is concerned.
 | set                     | absent          | **Legacy mode.** DNS (udp+tcp/53) to the container's resolvers exempt; tcp/443 must match SNI; everything else dropped.          |
 | absent                  | set             | **Port-only mode.** Port in list ⇒ allowed (any payload); not in list ⇒ dropped. No SNI parsing.                                 |
 | set                     | set             | Port allow-list gates first. On tcp/443, SNI must also match. Other allowed ports pass without L7 inspection.                    |
+
+`allowed-cidrs` is added to any of these (like Cilium's `toCIDR` without
+`toPorts`): a flow to a listed range passes on any port, with no SNI check,
+reason `cidr-allowed`; everything else goes through the table above. CIDRs
+alone are legacy mode without names: DNS to the resolvers and the listed
+ranges pass, nothing else (not even tcp/443). Ranges must have zero host bits
+(`10.0.0.0/8`, not `10.0.0.1/8`); `0.0.0.0/0` is refused, since allowing
+everything is what no policy does; IPv6 is refused until IPv6 is filtered.
+There is no `except`: carve a hole by listing the smaller ranges instead.
 
 In legacy mode, port 53 is allowed only to the container's own DNS servers,
 read from its `/etc/resolv.conf` when blocky first sees it and remembered in
@@ -158,7 +168,7 @@ are short-circuited by the connection-tracking map and don't re-emit.
 
 ## Policy sources
 
-A policy targets one container by name and has the same two fields as the
+A policy targets one container by name and has the same rule fields as the
 labels, plus `observe` (not available as a label): when true the rules are
 not enforced, and the dashboard shows which flows they would block. It can
 come from:
@@ -175,6 +185,7 @@ containers:
   - container: web
     allowed-https-domains: [www.google.com]
     allowed-ports: [53, 443]
+    allowed-cidrs: [10.0.0.0/8, 192.168.1.10]
   - container: scraper   # no rules: observe-only
   - container: api
     allowed-https-domains: [api.github.com]
@@ -196,9 +207,10 @@ to the API.
 ### Allow and block from live traffic
 
 On the Live traffic page each row has a control for its destination: the TLS
-SNI name for HTTPS, the destination port for anything else, and both the
-queried name and port 53 for DNS. IPs have none: rules match names and ports, and a name rule
-covers every IP the name resolves to. The control shows whether the
+SNI name for HTTPS, the destination port and IP for anything else (an HTTPS
+flow without an SNI included), and both the queried name and port 53 for DNS.
+Allowing an IP adds it as a /32 CIDR rule, for every port; flows with a name
+get no IP control, since a name rule covers every IP the name resolves to. The control shows whether the
 container's policy allows it (`allowed`, `blocked`, `would block` in observe
 mode, `no rules`); **+** adds it to the allow-list and **−** removes it, as a
 dashboard edit (`ui`) through the same rules as the Rules page:
@@ -209,7 +221,7 @@ dashboard edit (`ui`) through the same rules as the Rules page:
 - Allowing a name on a policy with a port list also adds 443. Ports can't be
   added to a DNS+HTTPS (domains-only) policy here, since a port list must name
   53 and 443 too; removing the last rule of an enforced policy, or something
-  allowed by a broader rule, is refused.
+  allowed by a broader rule (a port, a wider CIDR range), is refused.
 - Policies from labels, the YAML file, or locked API policies show disabled
   controls saying where to change them; no shadowed dashboard policy is created.
 - Changing an enforced policy asks for confirmation, since it cuts the

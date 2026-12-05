@@ -171,14 +171,14 @@ func FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl) templ.Compon
 			return templ_7745c5c3_Err
 		}
 		if withPolicy && ev.Name != "" {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<span class=\"mono faint\" style=\"font-size:11px;\" title=\"Policies match names (TLS SNI) and ports, not IPs: a domain rule covers every IP the name resolves to\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<span class=\"mono faint\" style=\"font-size:11px;\" title=\"A domain rule (TLS SNI) covers every IP the name resolves to\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var11 string
 			templ_7745c5c3_Var11, templ_7745c5c3_Err = templ.JoinStringErrs(ev.DstIP)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/components/flow_row.templ`, Line: 40, Col: 175}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/components/flow_row.templ`, Line: 40, Col: 134}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var11))
 			if templ_7745c5c3_Err != nil {

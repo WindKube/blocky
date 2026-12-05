@@ -379,7 +379,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 
 	r.log.Info().Str("container", c.ID).Str("name", c.Name).Ints("ifindexes", ifindexes).
 		Str("origin", origin).Str("status", status).Strs("exact", pol.Exact).
-		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Msg("attached")
+		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Strs("cidrs", pol.CIDRs).Msg("attached")
 }
 
 // containerResolvers returns the DNS servers c may query. A read failure

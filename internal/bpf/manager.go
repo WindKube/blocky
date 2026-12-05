@@ -74,7 +74,7 @@ func New(log zerolog.Logger, opts Options) (*Manager, error) {
 		log:      log,
 		objs:     objs,
 		links:    map[int]attachedLinks{},
-		policies: newPolicyTable(log, objs.PolicyMeta, objs.PolicyExact, objs.PolicySuffix, objs.PolicyPorts, objs.PolicyResolvers, objs.PolicyInbound),
+		policies: newPolicyTable(log, objs.PolicyMeta, objs.PolicyExact, objs.PolicySuffix, objs.PolicyPorts, objs.PolicyResolvers, objs.PolicyInbound, objs.PolicyCidrs),
 		events:   make(chan types.FlowEvent, 1024),
 		resolved: make(chan DNSResolved, 1024),
 		pinDir:   opts.PinDir,
