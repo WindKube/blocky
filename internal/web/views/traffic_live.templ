@@ -29,7 +29,7 @@ templ TrafficLive(meta PageMeta) {
 						</select>
 					</label>
 				</div>
-				<div id="chart" data-view="traffic" data-range={ meta.Range } class="chart-mount"></div>
+				<div id="chart" data-view="traffic" data-range={ meta.Range } class="chart-mount" role="img" aria-label="Flows over time"></div>
 			</div>
 
 			<div class="grid-2" style="grid-template-columns: 1fr 280px;">
@@ -40,7 +40,7 @@ templ TrafficLive(meta PageMeta) {
 						</div>
 						<span class="card__sub">SNI / Host</span>
 						<div class="spacer" style="flex:1"></div>
-						<button id="flow-pause" class="btn mono" style="font-size:10.5px;" onclick="window.__blockyTogglePause && window.__blockyTogglePause()">PAUSE</button>
+						<button type="button" id="flow-pause" class="btn mono" style="font-size:10.5px;" aria-pressed="false" onclick="window.__blockyTogglePause && window.__blockyTogglePause()" title="Pause / resume live row updates">PAUSE</button>
 					</div>
 					@components.FlowTable()
 				</div>

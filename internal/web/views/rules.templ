@@ -66,10 +66,10 @@ templ Rules(d RulesData) {
 templ ruleForm(action string, o configsrc.Object, withName bool) {
 	<form method="post" action={ templ.SafeURL(action) } style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
 		if withName {
-			<input name="name" required placeholder="container name" style={ inputStyle }/>
+			<input name="name" required placeholder="container name" aria-label="Container name" style={ inputStyle }/>
 		}
-		<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, *.example.org" style={ inputStyle + "flex:2;" }/>
-		<input name="ports" value={ joinPorts(o.Ports) } placeholder="ports, e.g. 53, 443" style={ inputStyle + "flex:1;" }/>
+		<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" aria-label="Allowed HTTPS domains" style={ inputStyle + "flex:2;" }/>
+		<input name="ports" value={ joinPorts(o.Ports) } placeholder="ports, e.g. 53, 443" aria-label="Allowed ports" style={ inputStyle + "flex:1;" }/>
 		<button type="submit" class="btn is-primary">Save</button>
 	</form>
 }
@@ -134,7 +134,7 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 					<span class="k">edit</span>
 					<div class="vs" style="flex-direction:column; align-items:stretch; gap:6px;">
 						@ruleForm("/rules/"+e.Name, e.Object, false)
-						<form method="post" action={ templ.SafeURL("/rules/" + e.Name + "/delete") }>
+						<form method="post" action={ templ.SafeURL("/rules/" + e.Name + "/delete") } onsubmit="return confirm('Delete this policy?')">
 							<button type="submit" class="btn">Delete</button>
 						</form>
 					</div>

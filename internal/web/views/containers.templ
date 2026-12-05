@@ -25,17 +25,17 @@ templ Containers(d ContainersData) {
 				</div>
 				<span class="card__sub">{ components.FormatNumber(len(d.Containers)) } shown</span>
 				<div class="spacer" style="flex:1"></div>
-				<div class="tabs">
-					@statusFilterLink("all", d.Filter)
-					@statusFilterLink("active", d.Filter)
-					@statusFilterLink("failed", d.Filter)
-					@statusFilterLink("skipped", d.Filter)
-				</div>
+				<nav class="tabs" aria-label="Status filter">
+					@statusFilterLink("all", d.Filter, d.Meta.Range)
+					@statusFilterLink("active", d.Filter, d.Meta.Range)
+					@statusFilterLink("failed", d.Filter, d.Meta.Range)
+					@statusFilterLink("skipped", d.Filter, d.Meta.Range)
+				</nav>
 			</div>
 			<div
 				id="containers-tbody"
-				hx-get={ "/containers/fragment?status=" + d.Filter }
-				hx-trigger="every 10s"
+				hx-get={ "/containers/fragment?status=" + d.Filter + "&range=" + d.Meta.Range }
+				hx-trigger="every 10s [!document.hidden]"
 				hx-swap="innerHTML"
 				style="overflow-x:auto;"
 			>
@@ -45,10 +45,10 @@ templ Containers(d ContainersData) {
 	}
 }
 
-templ statusFilterLink(value, current string) {
+templ statusFilterLink(value, current, rng string) {
 	if value == current {
-		<a href={ templ.SafeURL("?status=" + value) } class="is-active">{ value }</a>
+		<a href={ templ.SafeURL("?status=" + value + "&range=" + rng) } class="is-active" aria-current="true">{ value }</a>
 	} else {
-		<a href={ templ.SafeURL("?status=" + value) }>{ value }</a>
+		<a href={ templ.SafeURL("?status=" + value + "&range=" + rng) }>{ value }</a>
 	}
 }

@@ -69,7 +69,7 @@ func DNS(meta PageMeta) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" class=\"chart-mount\"></div></div><div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><span>Recent DNS</span></div><span class=\"card__sub\">UDP/53 only</span><div class=\"spacer\" style=\"flex:1\"></div><button id=\"flow-pause\" class=\"btn mono\" style=\"font-size:10.5px;\" onclick=\"window.__blockyTogglePause && window.__blockyTogglePause()\">PAUSE</button></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" class=\"chart-mount\" role=\"img\" aria-label=\"Flows over time\"></div></div><div class=\"card\"><div class=\"card__head\"><div class=\"card__title\"><span>Recent DNS</span></div><span class=\"card__sub\">UDP/53 only</span><div class=\"spacer\" style=\"flex:1\"></div><button type=\"button\" id=\"flow-pause\" class=\"btn mono\" style=\"font-size:10.5px;\" aria-pressed=\"false\" onclick=\"window.__blockyTogglePause && window.__blockyTogglePause()\" title=\"Pause / resume live row updates\">PAUSE</button></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

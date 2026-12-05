@@ -1,5 +1,7 @@
 package views
 
+import "blocky/internal/web/static"
+
 // Login is the admin sign-in form, shown when an admin user is configured.
 templ Login(next string, failed bool) {
 	<!doctype html>
@@ -8,7 +10,7 @@ templ Login(next string, failed bool) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width,initial-scale=1"/>
 			<title>blocky · Sign in</title>
-			<link rel="stylesheet" href="/static/tailwind.css"/>
+			<link rel="stylesheet" href={ static.URL("tailwind.css") }/>
 		</head>
 		<body>
 			<main style="max-width:360px; margin:15vh auto; padding:0 16px;">
@@ -22,8 +24,8 @@ templ Login(next string, failed bool) {
 						}
 						<form method="post" action="/login" style="display:flex; flex-direction:column; gap:8px;">
 							<input type="hidden" name="next" value={ next }/>
-							<input name="username" autocomplete="username" required placeholder="username" style={ inputStyle }/>
-							<input name="password" type="password" autocomplete="current-password" required placeholder="password" style={ inputStyle }/>
+							<input name="username" autocomplete="username" required placeholder="username" aria-label="Username" style={ inputStyle }/>
+							<input name="password" type="password" autocomplete="current-password" required placeholder="password" aria-label="Password" style={ inputStyle }/>
 							<button type="submit" class="btn is-primary">Sign in</button>
 						</form>
 					</div>

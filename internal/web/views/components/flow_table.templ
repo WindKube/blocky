@@ -7,7 +7,7 @@ package components
 // withChart controls whether the legend/columns differ — the Live traffic
 // focused view sets it true to render a wider table.
 templ FlowTable() {
-	<div style="overflow:auto; max-height:460px;">
+	<div style="overflow:auto; max-height:460px;" tabindex="0" role="region" aria-label="Recent flows">
 		<table class="table">
 			<thead>
 				<tr>

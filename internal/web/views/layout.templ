@@ -1,10 +1,14 @@
 package views
 
-import "blocky/internal/web/views/components"
+import (
+	"blocky/internal/web/static"
+	"blocky/internal/web/views/components"
+)
 
 // PageMeta carries the per-page parameters the shared chrome needs. View is
 // the sidebar active-key; Title and Crumbs render in the page header; Range
-// drives the time-range buttons; Live shows the LIVE pill.
+// drives the time-range buttons (hidden when empty); Live shows the LIVE pill
+// and loads the WebSocket and chart scripts.
 type PageMeta struct {
 	View   string
 	Title  string
@@ -22,11 +26,10 @@ templ Layout(meta PageMeta) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width,initial-scale=1"/>
 			<title>blocky · { meta.Title }</title>
-			<link rel="preconnect" href="https://fonts.googleapis.com"/>
-			<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-			<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet"/>
-			<link rel="stylesheet" href="/static/tailwind.css"/>
-			<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.min.css"/>
+			<link rel="stylesheet" href={ static.URL("tailwind.css") }/>
+			if meta.Live {
+				<link rel="stylesheet" href={ static.URL("vendor/uPlot.min.css") }/>
+			}
 			<script>
 				// Set theme before first paint to avoid a flash. Default is dark;
 				// only an explicit "light" choice in localStorage flips it.
@@ -37,10 +40,12 @@ templ Layout(meta PageMeta) {
 					} catch (e) {}
 				})();
 			</script>
-			<script src="https://cdn.jsdelivr.net/npm/htmx.org@1.9.12/dist/htmx.min.js"></script>
-			<script src="https://cdn.jsdelivr.net/npm/htmx.org@1.9.12/dist/ext/ws.js"></script>
-			<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.iife.min.js"></script>
-			<script defer src="/static/app.js"></script>
+			<script defer src={ static.URL("vendor/htmx.min.js") }></script>
+			if meta.Live {
+				<script defer src={ static.URL("vendor/htmx-ws.js") }></script>
+				<script defer src={ static.URL("vendor/uPlot.iife.min.js") }></script>
+			}
+			<script defer src={ static.URL("app.js") }></script>
 		</head>
 		<body>
 			<div class="app">
