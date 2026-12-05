@@ -72,6 +72,11 @@ tasks:
     cmds:
       - go tool templ generate ./internal/web/...
 
+  gen:openapi:
+    desc: Regenerate docs/openapi.yaml from the huma operations
+    cmds:
+      - go test ./internal/api -run TestOpenAPISpecUpToDate -update
+
   gen:tailwind:
     desc: Build tailwind.css from .templ content using the standalone CLI (v4)
     cmds:

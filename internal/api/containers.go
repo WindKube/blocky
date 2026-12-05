@@ -27,7 +27,7 @@ func registerContainers(api huma.API, rec *reconciler.Reconciler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-containers",
 		Method:      http.MethodGet,
-		Path:        "/v1/containers",
+		Path:        "/containers",
 		Summary:     "List containers known to the daemon",
 	}, func(_ context.Context, _ *struct{}) (*listContainersOutput, error) {
 		var out listContainersOutput
@@ -38,7 +38,7 @@ func registerContainers(api huma.API, rec *reconciler.Reconciler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-container",
 		Method:      http.MethodGet,
-		Path:        "/v1/containers/{id}",
+		Path:        "/containers/{id}",
 		Summary:     "Show one container's policy + state",
 	}, func(_ context.Context, in *getContainerInput) (*getContainerOutput, error) {
 		c, ok := rec.Get(in.ID)

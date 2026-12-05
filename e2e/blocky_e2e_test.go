@@ -56,7 +56,7 @@ func TestLabeledContainerAllowsListedAndBlocksOthers(t *testing.T) {
 	}
 }
 
-// TestTapStreamObservesVerdicts opens the /v1/tap WebSocket and verifies that
+// TestTapStreamObservesVerdicts opens the /api/v1/tap WebSocket and verifies that
 // blocked + allowed flows are observed with the expected verdicts.
 func TestTapStreamObservesVerdicts(t *testing.T) {
 	skipIfNotLinux(t)
@@ -143,13 +143,13 @@ func TestTapStreamObservesDNSDomain(t *testing.T) {
 	}
 }
 
-// subscribeTap dials /v1/tap and returns a channel of decoded FlowEvents.
+// subscribeTap dials /api/v1/tap and returns a channel of decoded FlowEvents.
 // The goroutine terminates when ctx is cancelled or the connection closes.
 func subscribeTap(ctx context.Context, t *testing.T) chan types.FlowEvent {
 	t.Helper()
 	events := make(chan types.FlowEvent, 32)
 	go func() {
-		u := url.URL{Scheme: "ws", Host: apiAddr, Path: "/v1/tap"}
+		u := url.URL{Scheme: "ws", Host: apiAddr, Path: "/api/api/v1/tap"}
 		conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
 		if err != nil {
 			t.Logf("ws dial: %v", err)

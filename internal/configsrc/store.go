@@ -25,9 +25,14 @@ type ReadOnlyError struct {
 	Name  string
 	Owner Origin
 	Ref   string
+	// Locked is set when the owner is the API and API objects are locked.
+	Locked bool
 }
 
 func (e *ReadOnlyError) Error() string {
+	if e.Locked {
+		return fmt.Sprintf("%q is managed through the API (infrastructure as code) and locked here", e.Name)
+	}
 	return fmt.Sprintf("%q is defined by %s (%s) and is read-only here", e.Name, e.Owner, e.Ref)
 }
 
@@ -39,6 +44,8 @@ type Entry struct {
 	ShadowedBy Origin `json:"shadowed_by,omitempty"`
 	// Writable reports whether the entry's own source accepts changes.
 	Writable bool `json:"writable"`
+	// Locked reports that only the owning source may change the entry.
+	Locked bool `json:"locked,omitempty"`
 }
 
 // Active reports whether the entry is the effective definition for its name.
@@ -51,6 +58,7 @@ type Store struct {
 	log      zerolog.Logger
 	maxRules int
 	sources  []Source
+	lockAPI  bool
 
 	mu   sync.Mutex // serializes loads and writes
 	snap sync.Map   // Origin -> []Object
@@ -140,7 +148,7 @@ func (s *Store) Entries() []Entry {
 				eff, _ := s.Resolve(o.Name)
 				w, winner[o.Name] = eff.Origin, eff.Origin
 			}
-			e := Entry{Object: o, Writable: writable}
+			e := Entry{Object: o, Writable: writable, Locked: o.Origin == OriginAPI && s.lockAPI}
 			if w != o.Origin {
 				e.ShadowedBy = w
 			}
@@ -157,61 +165,64 @@ func (s *Store) Writable(origin Origin) bool {
 	return err == nil
 }
 
+// LockAPI makes API-owned objects read-only for every other actor, so they
+// can only be changed by infrastructure as code. Call it before Start.
+func (s *Store) LockAPI(on bool) { s.lockAPI = on }
+
+// CanEdit reports whether actor may change or delete objects owned by owner.
+// Besides its own objects, the dashboard may edit API objects (unless
+// locked) and the API may adopt dashboard objects.
+func (s *Store) CanEdit(actor, owner Origin) bool {
+	if !s.Writable(actor) {
+		return false
+	}
+	switch {
+	case actor == owner:
+		return true
+	case actor == OriginAPI && owner == OriginUI:
+		return true
+	case actor == OriginUI && owner == OriginAPI:
+		return !s.lockAPI
+	}
+	return false
+}
+
 // Create adds a new object owned by actor. The name must not be defined by
 // any source yet, so a new object never silently shadows or is shadowed.
 func (s *Store) Create(ctx context.Context, actor Origin, o Object) error {
-	return s.write(ctx, actor, o.Name, func(w Writer, own bool) error {
-		if own {
-			return fmt.Errorf("%q: %w", o.Name, ErrExists)
-		}
-		if owner, ok := s.Resolve(o.Name); ok {
-			return &ReadOnlyError{Name: o.Name, Owner: owner.Origin, Ref: owner.Ref}
-		}
-		o, err := s.prepare(actor, o)
-		if err != nil {
-			return err
-		}
-		return w.Put(ctx, o)
-	})
+	_, err := s.put(ctx, actor, o, true, false)
+	return err
 }
 
-// Update replaces an object owned by actor.
+// Update replaces an object actor may edit. The result is stored in the
+// higher-precedence of the actor's and the owner's source: a dashboard edit
+// of an API object stays an API object, an API update of a dashboard object
+// moves it to the API.
 func (s *Store) Update(ctx context.Context, actor Origin, o Object) error {
-	return s.write(ctx, actor, o.Name, func(w Writer, own bool) error {
-		if !own {
-			return s.notOwned(o.Name)
-		}
-		o, err := s.prepare(actor, o)
-		if err != nil {
-			return err
-		}
-		return w.Put(ctx, o)
-	})
+	_, err := s.put(ctx, actor, o, false, true)
+	return err
 }
 
-// Delete removes an object owned by actor.
+// Upsert updates the object actor may edit or creates it, reporting whether
+// it was created.
+func (s *Store) Upsert(ctx context.Context, actor Origin, o Object) (bool, error) {
+	return s.put(ctx, actor, o, true, true)
+}
+
+// Delete removes an object actor may edit.
 func (s *Store) Delete(ctx context.Context, actor Origin, name string) error {
-	return s.write(ctx, actor, name, func(w Writer, own bool) error {
-		if !own {
-			return s.notOwned(name)
-		}
-		return w.Delete(ctx, name)
-	})
-}
-
-func (s *Store) write(ctx context.Context, actor Origin, name string, fn func(w Writer, own bool) error) error {
-	w, err := s.writer(actor)
-	if err != nil {
+	if _, err := s.writer(actor); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	own := false
-	for _, o := range s.objects(actor) {
-		if o.Name == name {
-			own = true
-		}
+	owner, err := s.editable(actor, name)
+	var w Writer
+	if err == nil {
+		w, err = s.writer(owner)
 	}
-	err = fn(w, own)
+	if err == nil {
+		err = w.Delete(ctx, name)
+	}
 	if err == nil {
 		err = s.reloadLocked(ctx, w)
 	}
@@ -222,11 +233,75 @@ func (s *Store) write(ctx context.Context, actor Origin, name string, fn func(w 
 	return err
 }
 
-func (s *Store) notOwned(name string) error {
-	if owner, ok := s.Resolve(name); ok {
-		return &ReadOnlyError{Name: name, Owner: owner.Origin, Ref: owner.Ref}
+func (s *Store) put(ctx context.Context, actor Origin, o Object, create, update bool) (created bool, err error) {
+	if _, err := s.writer(actor); err != nil {
+		return false, err
 	}
-	return fmt.Errorf("%q: %w", name, ErrNotFound)
+	o.Name = strings.TrimSpace(o.Name)
+	s.mu.Lock()
+	defer func() {
+		s.mu.Unlock()
+		if err == nil {
+			s.notify()
+		}
+	}()
+	owner, err := s.editable(actor, o.Name)
+	switch {
+	case err == nil && !update:
+		return false, fmt.Errorf("%q: %w", o.Name, ErrExists)
+	case errors.Is(err, ErrNotFound) && create:
+		owner, created = actor, true
+	case err != nil:
+		return false, err
+	}
+	target := actor
+	if rank(owner) < rank(actor) {
+		target = owner
+	}
+	if o, err = s.prepare(target, o); err != nil {
+		return false, err
+	}
+	w, err := s.writer(target)
+	if err != nil {
+		return false, err
+	}
+	if err := w.Put(ctx, o); err != nil {
+		return false, err
+	}
+	if err := s.reloadLocked(ctx, w); err != nil {
+		return false, err
+	}
+	if owner == target {
+		return created, nil
+	}
+	// The object moved to a higher source, which now shadows the old copy;
+	// remove it so it does not reappear if the new one is deleted.
+	old, err := s.writer(owner)
+	if err == nil {
+		err = old.Delete(ctx, o.Name)
+	}
+	if err == nil {
+		err = s.reloadLocked(ctx, old)
+	}
+	return false, err
+}
+
+// editable returns the origin of the highest-precedence object named name
+// that actor may edit. Otherwise it returns a ReadOnlyError naming the
+// effective owner, or ErrNotFound.
+func (s *Store) editable(actor Origin, name string) (Origin, error) {
+	for _, src := range s.sources {
+		for _, o := range s.objects(src.Origin()) {
+			if o.Name == name && s.CanEdit(actor, o.Origin) {
+				return o.Origin, nil
+			}
+		}
+	}
+	if owner, ok := s.Resolve(name); ok {
+		return "", &ReadOnlyError{Name: name, Owner: owner.Origin, Ref: owner.Ref,
+			Locked: owner.Origin == OriginAPI && s.lockAPI}
+	}
+	return "", fmt.Errorf("%q: %w", name, ErrNotFound)
 }
 
 func (s *Store) prepare(actor Origin, o Object) (Object, error) {

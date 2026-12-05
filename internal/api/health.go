@@ -17,7 +17,7 @@ func registerHealth(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "health",
 		Method:      http.MethodGet,
-		Path:        "/v1/health",
+		Path:        "/health",
 		Summary:     "Daemon health probe",
 	}, func(_ context.Context, _ *struct{}) (*healthOutput, error) {
 		var out healthOutput

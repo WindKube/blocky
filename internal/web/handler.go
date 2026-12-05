@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"blocky/internal/auth"
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
@@ -51,12 +52,14 @@ type Handler struct {
 	cache *dnscache.Cache
 	cfg   config.Config
 	store *configsrc.Store
+	auth  *auth.Auth
 }
 
-// New builds a Handler. All collaborators are required.
+// New builds a Handler. All collaborators are required except a, which is
+// nil when no admin user is configured.
 func New(log zerolog.Logger, hub *tap.Hub, rec *reconciler.Reconciler, cache *dnscache.Cache,
-	cfg config.Config, store *configsrc.Store) *Handler {
-	return &Handler{log: log, hub: hub, rec: rec, cache: cache, cfg: cfg, store: store}
+	cfg config.Config, store *configsrc.Store, a *auth.Auth) *Handler {
+	return &Handler{log: log, hub: hub, rec: rec, cache: cache, cfg: cfg, store: store, auth: a}
 }
 
 // Register mounts the dashboard routes on the gin engine.
@@ -73,6 +76,9 @@ func (h *Handler) Register(r *gin.Engine) {
 	writes.POST("/:name", h.UpdateRule)
 	writes.POST("/:name/delete", h.DeleteRule)
 	r.GET("/settings", h.SettingsPage)
+	r.GET("/login", h.LoginPage)
+	r.POST("/login", h.Login)
+	r.POST("/logout", h.Logout)
 	r.GET("/overview", h.Overview)
 	r.GET("/ws", h.WS)
 	r.StaticFS("/static", StaticFileSystem())
@@ -160,8 +166,12 @@ func (h *Handler) RulesPage(c *gin.Context) {
 		Entries:  h.store.Entries(),
 		Status:   status,
 		Writable: h.store.Writable(configsrc.OriginUI),
-		Notice:   c.Query("ok"),
-		Error:    c.Query("error"),
+		Editable: map[configsrc.Origin]bool{
+			configsrc.OriginUI:  h.store.CanEdit(configsrc.OriginUI, configsrc.OriginUI),
+			configsrc.OriginAPI: h.store.CanEdit(configsrc.OriginUI, configsrc.OriginAPI),
+		},
+		Notice: c.Query("ok"),
+		Error:  c.Query("error"),
 	}))
 }
 
@@ -174,7 +184,7 @@ func (h *Handler) CreateRule(c *gin.Context) {
 	h.ruleRedirect(c, o.Name, "created", err)
 }
 
-// UpdateRule handles the edit form of a dashboard-owned policy.
+// UpdateRule handles the edit form of a policy the dashboard may edit.
 func (h *Handler) UpdateRule(c *gin.Context) {
 	o, err := ruleFromForm(c, c.Param("name"))
 	if err == nil {
@@ -183,7 +193,7 @@ func (h *Handler) UpdateRule(c *gin.Context) {
 	h.ruleRedirect(c, o.Name, "updated", err)
 }
 
-// DeleteRule deletes a dashboard-owned policy.
+// DeleteRule deletes a policy the dashboard may edit.
 func (h *Handler) DeleteRule(c *gin.Context) {
 	name := c.Param("name")
 	err := h.store.Delete(c.Request.Context(), configsrc.OriginUI, name)
@@ -247,6 +257,49 @@ func (h *Handler) SettingsPage(c *gin.Context) {
 		},
 		Cfg: h.cfg,
 	}))
+}
+
+// LoginPage serves the admin login form.
+func (h *Handler) LoginPage(c *gin.Context) {
+	if !h.auth.Enabled() {
+		c.Redirect(http.StatusSeeOther, "/")
+		return
+	}
+	render(c, views.Login(safeNext(c.Query("next")), c.Query("error") != ""))
+}
+
+// Login checks the admin credentials and sets the session cookie.
+func (h *Handler) Login(c *gin.Context) {
+	next := safeNext(c.PostForm("next"))
+	if !h.auth.Verify(c.PostForm("username"), c.PostForm("password")) {
+		c.Redirect(http.StatusSeeOther, "/login?error=1&next="+url.QueryEscape(next))
+		return
+	}
+	if h.auth.Enabled() {
+		h.setSession(c, h.auth.Token(), 30*24*3600)
+	}
+	c.Redirect(http.StatusSeeOther, next)
+}
+
+// Logout clears the session cookie.
+func (h *Handler) Logout(c *gin.Context) {
+	h.setSession(c, "", -1)
+	c.Redirect(http.StatusSeeOther, "/login")
+}
+
+func (h *Handler) setSession(c *gin.Context, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: auth.CookieName, Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: c.Request.TLS != nil, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// safeNext keeps post-login redirects on this site.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
+		return "/"
+	}
+	return next
 }
 
 // Overview returns the polled OOB-swap fragment that refreshes the dashboard's

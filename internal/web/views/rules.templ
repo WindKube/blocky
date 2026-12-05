@@ -14,6 +14,8 @@ type RulesData struct {
 	// Status maps container name to the reconciler status of a running container.
 	Status   map[string]string
 	Writable bool
+	// Editable lists the origins whose policies the dashboard may change.
+	Editable map[configsrc.Origin]bool
 	Notice   string
 	Error    string
 }
@@ -54,7 +56,7 @@ templ Rules(d RulesData) {
 				<div class="empty">No policies defined.</div>
 			} else {
 				for _, e := range d.Entries {
-					@ruleGroup(e, d.Status)
+					@ruleGroup(e, d.Status, d.Editable[e.Origin])
 				}
 			}
 		</div>
@@ -72,13 +74,16 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 	</form>
 }
 
-templ ruleGroup(e configsrc.Entry, status map[string]string) {
+templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 	<div class="rule-group" data-origin={ string(e.Origin) }>
 		<div class="rule-group__title">
 			<div style="display:flex; flex-direction:column; min-width:0; gap:2px;">
 				<span class="cont__name">{ e.Name }</span>
 				<span>
 					<span class="badge is-muted">{ originLabel(e.Origin) }</span>
+					if e.Locked {
+						<span class="badge is-info">managed by infrastructure as code</span>
+					}
 					if !e.Active() && e.Error != "" {
 						<span class="badge is-block">invalid · { originLabel(e.ShadowedBy) } policy applies</span>
 					} else if !e.Active() {
@@ -124,7 +129,7 @@ templ ruleGroup(e configsrc.Entry, status map[string]string) {
 					<div class="vs"><span class="badge is-info">observe-only · all traffic allowed and emitted</span></div>
 				</div>
 			}
-			if e.Writable && e.Origin == configsrc.OriginUI {
+			if editable {
 				<div class="rule-group__row">
 					<span class="k">edit</span>
 					<div class="vs" style="flex-direction:column; align-items:stretch; gap:6px;">
@@ -164,6 +169,8 @@ func readOnlyReason(o configsrc.Object) string {
 		return "defined by labels on container " + o.Ref + "; change the labels and recreate the container"
 	case configsrc.OriginFile:
 		return "defined in " + o.Ref + "; edit the file to change it"
+	case configsrc.OriginAPI:
+		return "managed through the REST API (infrastructure as code) and locked in the dashboard; change it there"
 	}
 	return "owned by " + originLabel(o.Origin) + "; change it there"
 }

@@ -32,8 +32,7 @@
 - Non-Docker sources reject `*.` wildcards because the kernel suffix matcher is a no-op; labels still accept them for backwards compatibility.
 - yaml.v3 `Decode` returns `io.EOF` for a file with only comments or whitespace; treat it as an empty config, not a parse error.
 - `Source.Watch` must return immediately (start a goroutine if needed): the store registers watchers before the first load so no change is missed.
-- Writes only go through `Store.Create/Update/Delete(actor, ...)`; ownership is checked there, so the dashboard and the API share the same rules.
-- Dashboard write routes have cross-site protection (`http.CrossOriginProtection`) but no authentication yet.
+- Writes only go through `Store.Create/Update/Upsert/Delete(actor, ...)`; who may edit whom is `Store.CanEdit`, so the dashboard and the API share the same rules. An edit is stored in the higher-precedence of actor and owner: dashboard edits of API objects stay `api`, API updates of dashboard objects move them to `api`.
 
 ## BPF policy maps (`internal/bpf`)
 
@@ -45,3 +44,15 @@
 - Recent kernels verify a `bpf_loop` callback until its states converge. State kept on the stack with constant cursors (pos 12, 13, ...) never converges and hits the 1M-insn limit; keep walker state in a per-CPU scratch map (`dns_query_scratch`, `dns_resp_scratch`) so the callback sees unknown scalars. Only the CI job `bpf load and policy swap` catches this.
 - Quarantine needs the veth: `failed:veth-not-found` still leaves a container unfiltered, and IPv6 passes in every mode.
 - No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).
+
+## REST API and auth (`internal/api`, `internal/auth`)
+
+- Everything is under `/api/v1`; `/v1/*` is rewritten to it with `engine.HandleContext`, so middleware runs twice (skip `/v1/` in it).
+- `docs/openapi.yaml` is generated from the huma operations and checked by `TestOpenAPISpecUpToDate`; regenerate with `task gen:openapi` after changing any operation or response type.
+- huma schema names are global: a response type named like another type in the graph (e.g. `Policy` vs `types.Policy`) panics at registration with `duplicate name`.
+- huma ignores path params declared in an embedded struct; declare `path:"..."` fields directly in the input struct.
+- Response lists are always `[]`, never `null` (Terraform providers diff them).
+- Auth is global middleware; public paths are listed in `public()`. Cross-site unsafe requests are rejected for every route (`http.CrossOriginProtection`), which matters because the dashboard cookie also authenticates the API.
+- The bearer token is an HMAC of the username keyed with the password (or hash): no state, survives restarts, revoked only by changing the password.
+- bcrypt check results are cached (last good password) in `auth.Auth`; without it every Basic-auth API call costs ~50ms.
+- `settings:` in the YAML config file is read once at startup by `config.Load`; the policy watcher ignores it (`fileDoc.Settings`). In compose files write bcrypt hashes with `$$` to escape `$`.

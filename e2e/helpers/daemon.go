@@ -23,7 +23,7 @@ type Daemon struct {
 	stderr  *bytes.Buffer
 }
 
-// StartDaemon launches sudo ./blocky run and waits until /v1/health responds.
+// StartDaemon launches sudo ./blocky run and waits until /api/v1/health responds.
 // The binary must already be built at the project root (use task build).
 func StartDaemon(t *testing.T, apiAddr string) *Daemon {
 	t.Helper()
@@ -87,7 +87,7 @@ func (d *Daemon) Stop() {
 
 func (d *Daemon) waitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	url := "http://" + d.APIAddr + "/v1/health"
+	url := "http://" + d.APIAddr + "/api/v1/health"
 	client := &http.Client{Timeout: 1 * time.Second}
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(url)

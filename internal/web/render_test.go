@@ -129,6 +129,7 @@ func TestRenderPages(t *testing.T) {
 					},
 					Status:   map[string]string{"api-gateway": "active"},
 					Writable: true,
+					Editable: map[configsrc.Origin]bool{configsrc.OriginUI: true},
 				}))
 			},
 			mustContain: []string{"Rules", "api-gateway", "api.stripe.com", "*.amazonaws.com",

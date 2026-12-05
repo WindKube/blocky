@@ -30,7 +30,7 @@ through a userspace proxy. An eBPF program is attached to each container's
 host-side veth and decides — per flow, in-kernel — whether the packet may
 leave the host.
 
-Policy is expressed through Docker labels, a YAML file, or the dashboard
+Policy is expressed through Docker labels, a YAML file, the REST API, or the dashboard
 (see [Policy sources](#policy-sources)). The model is inspired by
 Cilium's FQDN policy, scaled down to fit a single-host Docker workflow.
 
@@ -151,6 +151,7 @@ labels. It can come from:
 | ------------- | ------------------------------------------------------------------- | ------------------------- |
 | Docker labels | the labels above                                                    | no                        |
 | YAML file     | `blocky run --config FILE` or `BLOCKY_CONFIG_FILE`; re-read every 2s | no                        |
+| REST API      | `/api/v1/policies` (see [HTTP API](#http-api)); stored in `$BLOCKY_DATA_DIR/api-policies.json` | yes, unless `BLOCKY_LOCK_API_OBJECTS` is on |
 | Dashboard     | Rules page; stored in `$BLOCKY_DATA_DIR/ui-policies.json`           | yes                       |
 
 ```yaml
@@ -162,12 +163,16 @@ containers:
 ```
 
 If two sources define the same container name, the whole policy from the
-highest one wins: **Docker labels › YAML file › dashboard**. Fields are never
+highest one wins: **Docker labels › YAML file › API › dashboard**. Fields are never
 merged; the losing policies are shown as shadowed on the Rules page. An
 invalid label policy never hides a valid one from the file or dashboard: the
 next valid source applies instead. The
-dashboard refuses to create a policy for a name another source already
-defines, and can only edit or delete the policies it created.
+dashboard and the API refuse to create a policy for a name another source
+already defines. Docker label and YAML policies are read-only in both. The
+dashboard can edit API policies (they stay API policies) unless
+`BLOCKY_LOCK_API_OBJECTS` is on, in which case they are shown as managed by
+infrastructure as code. Updating a dashboard policy through the API moves it
+to the API.
 
 The YAML file and the dashboard are validated as a whole: an invalid entry
 (bad hostname or port, duplicate name, or a `*.` wildcard, which the kernel
@@ -243,12 +248,45 @@ Run `blocky <command> --help` for flags.
 The daemon listens on `BLOCKY_API_ADDR` (default `0.0.0.0:8080`) and serves
 the REST API, the WebSocket tap, and the dashboard.
 
-| Method | Path                  | Description                                                              |
-| ------ | --------------------- | ------------------------------------------------------------------------ |
-| GET    | `/v1/health`          | Health probe.                                                            |
-| GET    | `/v1/containers`      | List known containers and their policies.                                |
-| GET    | `/v1/containers/{id}` | Single-container detail.                                                 |
-| GET    | `/v1/tap`             | WebSocket; per-flow events. Query params: `container=`, `verdict=allow\|drop`. |
+The REST API is versioned under `/api/v1`. Its OpenAPI description is served
+at `/api/v1/openapi.json` (docs at `/api/v1/docs`) and committed as
+[`docs/openapi.yaml`](docs/openapi.yaml). The old `/v1/...` paths still work.
+
+| Method | Path                         | Description                                                              |
+| ------ | ---------------------------- | ------------------------------------------------------------------------ |
+| GET    | `/api/v1/health`             | Health probe; never needs credentials.                                   |
+| GET    | `/api/v1/policies`           | Policies from every source, with `origin`, `active`, `read_only`, `locked`. |
+| POST   | `/api/v1/policies`           | Create; 409 if any source defines the name.                              |
+| GET    | `/api/v1/policies/{name}`    | Policy in effect (or `?origin=` a given source's); 404 if none.          |
+| PUT    | `/api/v1/policies/{name}`    | Idempotent create (201) or replace (200); 409 for label/YAML policies.   |
+| DELETE | `/api/v1/policies/{name}`    | 204; 404 if none; 409 for label/YAML policies.                           |
+| GET    | `/api/v1/containers[/{id}]`  | Known containers, their policy and status.                               |
+| GET    | `/api/v1/flows`              | Recent flow events.                                                      |
+| GET    | `/api/v1/stats?window=1h`    | Counts, top destinations and per-container verdicts (the overview).      |
+| GET    | `/api/v1/dns/cache`          | IP→name mappings learned from DNS.                                       |
+| GET    | `/api/v1/settings`           | `auth_enabled`, `lock_api_objects` and limits.                           |
+| POST   | `/api/v1/auth/token`         | Bearer token for the admin user.                                         |
+| GET    | `/api/v1/tap`                | WebSocket; per-flow events. Query params: `container=`, `verdict=allow\|drop`. |
+
+The container name is the policy's ID. Invalid policies get 422.
+
+### Authentication
+
+By default nothing needs credentials. Set an admin user to protect the API
+and the dashboard:
+
+```sh
+BLOCKY_ADMIN_USERNAME=admin
+BLOCKY_ADMIN_PASSWORD_HASH='$2y$10$...'   # htpasswd -nbBC 10 "" 'secret' | cut -d: -f2
+# or BLOCKY_ADMIN_PASSWORD=secret
+```
+
+API clients send HTTP Basic credentials, or `Authorization: Bearer <token>`
+with the token from `POST /api/v1/auth/token`. The token is derived from the
+credentials: it doesn't expire and changes when the password does. The
+dashboard asks for a login and keeps the token in an HttpOnly cookie.
+`blocky tap` uses `--token`/`$BLOCKY_API_TOKEN`, or the same
+`BLOCKY_ADMIN_*` variables. The password is never logged or shown.
 
 Tap events carry a single `name` field that holds the TLS SNI (for tcp/443)
 or the DNS QNAME (for udp/53) — so `blocky tap` shows both what was
@@ -277,7 +315,22 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity.            |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
-| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Where dashboard-created policies are stored. |
+| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Where dashboard and API policies are stored. |
+| `BLOCKY_LOCK_API_OBJECTS`        | `false`                       | Make API policies read-only in the dashboard. |
+| `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
+| `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |
+| `BLOCKY_ADMIN_PASSWORD_HASH`     | unset                         | bcrypt hash of the admin password.           |
+
+The last four can also be set in the YAML config file; the environment wins.
+They are read at startup only:
+
+```yaml
+settings:
+  lock-api-objects: true
+  admin:
+    username: admin
+    password-hash: "$2y$10$..."
+```
 
 ## Building from source
 
@@ -294,7 +347,6 @@ Out of scope today, possibly later:
 - HTTP (port 80) Host-header inspection.
 - DNS proxy / IP learning for arbitrary FQDNs (Cilium-style).
 - Multi-host mode.
-- REST API for policy changes.
 - Hostnames longer than 31 bytes (constrained by the BPF stack-buffer cap).
 
 ## License

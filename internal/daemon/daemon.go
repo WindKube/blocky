@@ -62,11 +62,11 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	flowCache := tap.NewFlowCache(cfg.FlowCacheSize)
 	do.ProvideValue(i, flowCache)
 
-	// Config store: merges policy objects from every source. The REST API
-	// layer registers its own configsrc.NewLocal(configsrc.OriginAPI, ...).
+	// Config store: merges policy objects from every source.
 	labels := configsrc.NewDockerLabels()
 	sources := []configsrc.Source{
 		labels,
+		configsrc.NewLocal(configsrc.OriginAPI, filepath.Join(cfg.DataDir, "api-policies.json")),
 		configsrc.NewLocal(configsrc.OriginUI, filepath.Join(cfg.DataDir, "ui-policies.json")),
 	}
 	if cfg.ConfigFile != "" {
@@ -76,6 +76,7 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("config store: %w", err)
 	}
+	store.LockAPI(cfg.LockAPIObjects)
 	if err := store.Start(ctx); err != nil {
 		return fmt.Errorf("config store: %w", err)
 	}
@@ -92,10 +93,11 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	do.ProvideValue(i, hub)
 
 	// HTTP/WS server.
-	srv := api.New(cfg, log, rec, hub, dnsCache, flowCache, store)
+	srv := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store})
 	do.ProvideValue(i, srv)
 
 	log.Info().Str("api_addr", cfg.APIAddr).Str("docker_host", cfg.DockerHost).
+		Bool("auth", cfg.AuthEnabled()).Bool("lock_api_objects", cfg.LockAPIObjects).
 		Msg("blocky daemon starting")
 
 	g, gctx := errgroup.WithContext(ctx)

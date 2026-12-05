@@ -44,12 +44,9 @@ func newRunCmd() *cobra.Command {
 		Use:   "run",
 		Short: "Start the blocky daemon",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.Load(configFile)
 			if err != nil {
 				return err
-			}
-			if configFile != "" {
-				cfg.ConfigFile = configFile
 			}
 			log := logging.New(cfg)
 			ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
@@ -67,12 +64,13 @@ func newTapCmd() *cobra.Command {
 		container string
 		verdict   string
 		format    string
+		token     string
 	)
 	cmd := &cobra.Command{
 		Use:   "tap",
 		Short: "Stream live flow events from a running blocky daemon",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load()
+			cfg, err := config.Load("")
 			if err != nil {
 				return err
 			}
@@ -87,6 +85,9 @@ func newTapCmd() *cobra.Command {
 				Verdict:   verdict,
 				Format:    format,
 				Stdout:    cmd.OutOrStdout(),
+				Token:     token,
+				Username:  cfg.AdminUsername,
+				Password:  cfg.AdminPassword,
 			})
 		},
 	}
@@ -94,6 +95,8 @@ func newTapCmd() *cobra.Command {
 	cmd.Flags().StringVar(&container, "container", "", "filter by container ID or name")
 	cmd.Flags().StringVar(&verdict, "verdict", "", "filter by verdict: allow|drop")
 	cmd.Flags().StringVar(&format, "format", "pretty", "output format: pretty|json")
+	cmd.Flags().StringVar(&token, "token", os.Getenv("BLOCKY_API_TOKEN"),
+		"API bearer token (defaults to $BLOCKY_API_TOKEN; else $BLOCKY_ADMIN_USERNAME/$BLOCKY_ADMIN_PASSWORD are used)")
 	return cmd
 }
 
