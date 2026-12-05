@@ -28,7 +28,8 @@ func Cleanup(pinDir string) error {
 
 func loadPinned(log zerolog.Logger, spec *ebpf.CollectionSpec, objs *blockyBPFObjects, pinDir string) error {
 	if err := os.MkdirAll(filepath.Join(pinDir, "links"), 0o700); err != nil {
-		return fmt.Errorf("create pin dir: %w", err)
+		return fmt.Errorf("create pin dir (needs bpffs, in a container the host's /sys/fs/bpf; "+
+			"BLOCKY_BPF_PIN_DIR= disables pinning): %w", err)
 	}
 	for _, name := range pinnedMaps {
 		spec.Maps[name].Pinning = ebpf.PinByName
