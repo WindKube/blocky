@@ -16,9 +16,7 @@
 # is read at build time. See that directory for refresh instructions.
 # ---------------------------------------------------------------------------
 
-ARG GO_VERSION=1.26
-
-FROM golang:${GO_VERSION}-bookworm AS builder
+FROM golang:1.26-bookworm AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
