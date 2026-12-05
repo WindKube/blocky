@@ -9,7 +9,7 @@ import (
 
 func TestLoadSettingsFromFileAndEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "blocky.yaml")
-	doc := "settings:\n  lock-api-objects: true\n  admin:\n    username: admin\n    password: from-file\ncontainers:\n  - container: web\n"
+	doc := "settings:\n  lock-api-objects: true\n  scope: all\n  admin:\n    username: admin\n    password: from-file\ncontainers:\n  - container: web\n"
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -17,16 +17,17 @@ func TestLoadSettingsFromFileAndEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.LockAPIObjects || cfg.AdminUsername != "admin" || cfg.AdminPassword != "from-file" || cfg.ConfigFile != path {
+	if !cfg.LockAPIObjects || cfg.Scope != ScopeAll || cfg.AdminUsername != "admin" || cfg.AdminPassword != "from-file" || cfg.ConfigFile != path {
 		t.Errorf("file settings = %+v", cfg)
 	}
 
 	t.Setenv("BLOCKY_LOCK_API_OBJECTS", "false")
+	t.Setenv("BLOCKY_SCOPE", "labeled")
 	t.Setenv("BLOCKY_ADMIN_PASSWORD", "from-env")
 	if cfg, err = Load(path); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.LockAPIObjects || cfg.AdminPassword != "from-env" {
+	if cfg.LockAPIObjects || cfg.Scope != ScopeLabeled || cfg.AdminPassword != "from-env" {
 		t.Errorf("env must win over the file: %+v", cfg)
 	}
 }
@@ -66,5 +67,16 @@ func TestLoadRejectsBadAdminSettings(t *testing.T) {
 				t.Errorf("error leaks the secret: %v", err)
 			}
 		})
+	}
+}
+
+func TestScopeDefaultsToLabeled(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.Scope != ScopeLabeled {
+		t.Fatalf("Scope = %q, err = %v", cfg.Scope, err)
+	}
+	t.Setenv("BLOCKY_SCOPE", "everything")
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load accepted an unknown scope")
 	}
 }

@@ -1,0 +1,109 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"net/http"
+	"testing"
+
+	"blocky/e2e/helpers"
+	"blocky/internal/types"
+	pw "github.com/mxschmitt/playwright-go"
+)
+
+func observed(c types.Container, found bool) bool {
+	return found && c.Status == "observed" && !c.HasPolicy && c.Policy.Observe
+}
+
+// BLOCKY_SCOPE=labeled (the default) leaves a container without a policy
+// alone; TestLabelPolicies covers the labeled ones.
+func TestScopeLabeledSkipsUnlabeled(t *testing.T) {
+	p := helpers.StartPeers(t)
+	plain := helpers.StartClient(t, p, "blocky-e2e-scope-plain", nil)
+	web := helpers.StartClient(t, p, "blocky-e2e-scope-web", labels("https-domains", allowed))
+	d := helpers.StartDaemon(t, helpers.Options{})
+	d.WaitContainer(t, web.Name, active("docker"))
+	if c, found := d.Container(t, plain.Name); found {
+		t.Fatalf("unlabeled container recorded in scope labeled: %+v", c)
+	}
+	expect(t, "unlabeled", plain.HTTP(t), true)
+}
+
+// BLOCKY_SCOPE=all observes every container without a policy and never
+// blocks or pauses it; label policies are enforced as before.
+func TestScopeAll(t *testing.T) {
+	p := helpers.StartPeers(t)
+	plain := helpers.StartClient(t, p, "blocky-e2e-scope-plain", nil)
+	ignored := helpers.StartClient(t, p, "blocky-e2e-scope-ignored", map[string]string{"blocky.ignore": "true"})
+	web := helpers.StartClient(t, p, "blocky-e2e-scope-web", labels("https-domains", allowed))
+	hostNet := helpers.StartNetworkClient(t, "blocky-e2e-scope-hostnet", "host")
+	d := helpers.StartDaemon(t, helpers.Options{Env: map[string]string{"BLOCKY_SCOPE": "all"}})
+
+	d.WaitContainer(t, plain.Name, observed)
+	d.WaitContainer(t, web.Name, active("docker"))
+	d.WaitContainer(t, hostNet.Name, func(c types.Container, found bool) bool {
+		return found && c.Status == "unobservable:unfilterable-interface" && !c.HasPolicy
+	})
+	if hostNet.Paused(t) {
+		t.Fatal("observed host-network container was paused")
+	}
+	var out struct{ Containers []types.Container }
+	d.JSON(t, "/api/v1/containers", &out)
+	for _, c := range out.Containers {
+		if c.Name == ignored.Name || c.ID == d.ID {
+			t.Errorf("excluded container recorded: %+v", c)
+		}
+	}
+	var st struct{ Scope string }
+	d.JSON(t, "/api/v1/settings", &st)
+	if st.Scope != "all" {
+		t.Errorf("settings scope = %q", st.Scope)
+	}
+
+	expect(t, "observed https", plain.HTTPS(t, blocked, true), true)
+	expect(t, "observed http", plain.HTTP(t), true)
+	d.WaitFlow(t, "observed sni", flow(plain.Name, types.VerdictAllow, types.ReasonSNIAllowed, named(blocked)))
+	d.WaitFlow(t, "observed 8080", flow(plain.Name, types.VerdictAllow, types.ReasonPortAllowed, port(8080)))
+	expect(t, "label policy enforced", web.HTTPS(t, blocked, true), false)
+	expect(t, "label policy allows", web.HTTPS(t, allowed, true), true)
+
+	wantStatus(t, d, http.MethodPut, "/api/v1/policies/"+plain.Name, `{"allowed_https_domains":["`+allowed+`"]}`, http.StatusCreated)
+	d.WaitContainer(t, plain.Name, active("api"))
+	expect(t, "api policy enforced", plain.HTTPS(t, blocked, true), false)
+	expect(t, "api policy allows", plain.HTTPS(t, allowed, true), true)
+	wantStatus(t, d, http.MethodDelete, "/api/v1/policies/"+plain.Name, "", http.StatusNoContent)
+	d.WaitContainer(t, plain.Name, observed)
+	expect(t, "observed again", plain.HTTPS(t, blocked, true), true)
+
+	page := newPage(t, helpers.StartBrowser(t))
+	problems := watch(page, d.URL)
+
+	goTo(t, page, d.URL+"/rules")
+	must(t, expectPW.Locator(page.GetByTestId("scope")).ToHaveText("scope: all"))
+	goTo(t, page, d.URL+"/settings")
+	must(t, expectPW.Locator(page.Locator("dl.kv")).ToContainText("BLOCKY_SCOPE"))
+
+	goTo(t, page, d.URL+"/containers")
+	row := page.Locator("tr", pw.PageLocatorOptions{HasText: plain.Name})
+	must(t, expectPW.Locator(row).ToContainText("observed"))
+	must(t, expectPW.Locator(page.Locator("tr", pw.PageLocatorOptions{HasText: hostNet.Name})).ToContainText("not observable"))
+
+	// A first allow from live traffic creates an observe-mode dashboard policy.
+	goTo(t, page, d.URL+"/traffic")
+	must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(plain.Name))
+	plain.HTTPS(t, blocked, true)
+	ctl := page.Locator("#flow-rows .pctl[data-target='domain:" + blocked + "']").First()
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "observed"))
+	must(t, ctl.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "allow " + blocked + " for " + plain.Name, Exact: pw.Bool(true)}).Click())
+	must(t, expectPW.Locator(page.Locator("#policy-toast")).ToContainText("Allowed "+blocked))
+	d.WaitContainer(t, plain.Name, func(c types.Container, found bool) bool {
+		return found && c.Status == "active" && c.Origin == "ui" && c.Policy.Observe
+	})
+	expect(t, "observe-mode policy", plain.HTTP(t), true)
+
+	problems.mu.Lock()
+	defer problems.mu.Unlock()
+	for _, p := range problems.list {
+		t.Error(p)
+	}
+}

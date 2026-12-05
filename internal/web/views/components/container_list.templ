@@ -103,10 +103,14 @@ templ statusBadge(status string) {
 	switch status {
 		case "active":
 			<span class="badge is-allow"><span class="dotmark"></span>up</span>
+		case "observed":
+			<span class="badge is-info" title="No policy: observed, never blocked"><span class="dotmark"></span>observed</span>
 		case "failed:bpf-attach-failed", "failed:veth-not-found":
 			<span class="badge is-block"><span class="dotmark"></span>failed</span>
 		default:
-			if strings.HasPrefix(status, "skipped") {
+			if strings.HasPrefix(status, "unobservable:") {
+				<span class="badge is-muted" title={ strings.TrimPrefix(status, "unobservable:") }><span class="dotmark"></span>not observable</span>
+			} else if strings.HasPrefix(status, "skipped") {
 				<span class="badge is-muted"><span class="dotmark"></span>skipped</span>
 			} else if strings.HasPrefix(status, "quarantined") {
 				<span class="badge is-block"><span class="dotmark"></span>quarantined</span>

@@ -158,7 +158,7 @@ func TestPolicyCRUD(t *testing.T) {
 }
 
 func TestStatusEndpoints(t *testing.T) {
-	s := newTestServer(t, config.Config{LockAPIObjects: true})
+	s := newTestServer(t, config.Config{LockAPIObjects: true, Scope: config.ScopeAll})
 	for _, p := range []string{"/api/v1/health", "/api/v1/containers", "/api/v1/flows", "/api/v1/stats?window=5m",
 		"/api/v1/dns/cache", "/api/v1/settings", "/api/v1/openapi.json", "/v1/health", "/v1/containers"} {
 		if w := s.do("GET", p, ""); w.Code != 200 {
@@ -169,10 +169,11 @@ func TestStatusEndpoints(t *testing.T) {
 		t.Errorf("bad window: status %d", w.Code)
 	}
 	st := decode[struct {
-		LockAPIObjects bool `json:"lock_api_objects"`
-		AuthEnabled    bool `json:"auth_enabled"`
+		LockAPIObjects bool   `json:"lock_api_objects"`
+		AuthEnabled    bool   `json:"auth_enabled"`
+		Scope          string `json:"scope"`
 	}](t, s.do("GET", "/api/v1/settings", ""))
-	if !st.LockAPIObjects || st.AuthEnabled {
+	if !st.LockAPIObjects || st.AuthEnabled || st.Scope != "all" {
 		t.Errorf("settings = %+v", st)
 	}
 	if w := s.do("POST", "/api/v1/auth/token", ""); w.Code != 404 {

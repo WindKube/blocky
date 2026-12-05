@@ -172,6 +172,7 @@ func (h *Handler) RulesPage(c *gin.Context) {
 		Entries:  h.store.Entries(),
 		Status:   status,
 		Writable: h.store.Writable(configsrc.OriginUI),
+		Scope:    h.cfg.Scope,
 		Editable: map[configsrc.Origin]bool{
 			configsrc.OriginUI:  h.store.CanEdit(configsrc.OriginUI, configsrc.OriginUI),
 			configsrc.OriginAPI: h.store.CanEdit(configsrc.OriginUI, configsrc.OriginAPI),
@@ -408,7 +409,7 @@ func (h *Handler) filteredContainers(filter string, window time.Duration) []comp
 	for _, r := range rows {
 		switch filter {
 		case "active":
-			if r.Container.Status == "active" {
+			if r.Container.Status == "active" || r.Container.Status == "observed" {
 				out = append(out, r)
 			}
 		case "failed":
@@ -444,7 +445,7 @@ func (h *Handler) crumbs() string {
 	cs := h.rec.Snapshot()
 	monitored := 0
 	for _, c := range cs {
-		if c.Status == "active" {
+		if c.Status == "active" || c.Status == "observed" {
 			monitored++
 		}
 	}

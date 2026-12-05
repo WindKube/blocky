@@ -247,12 +247,99 @@ func TestTrackKeepsPartiallyAttachedIfindexes(t *testing.T) {
 	c := hostNet("running", withPolicy)
 	h.r.byID[c.ID] = &types.Container{ID: c.ID, Ifindexes: []int{7}}
 	h.r.track(c.ID, []int{8, 9})
-	h.r.failClosed(t.Context(), c, "docker", types.Policy{}, "bpf-attach-failed")
+	h.r.failClosed(t.Context(), c, "docker", true, types.Policy{}, "bpf-attach-failed")
 	rec, _ := h.r.Get(c.ID)
 	if !slices.Equal(rec.Ifindexes, []int{7, 8, 9}) || rec.Ifindex != 7 {
 		t.Fatalf("record = %+v, want ifindexes [7 8 9]", rec)
 	}
 	if id, ok := h.r.LookupByIfindex(9); !ok || id.ID != c.ID {
 		t.Fatalf("ifindex 9 not mapped to %s", c.ID)
+	}
+}
+
+// In scope all a container without a policy is only observed: one blocky
+// cannot attach to is shown as unobservable, never paused.
+func TestScopeAllNeverPausesObservedContainers(t *testing.T) {
+	for mode, want := range map[string]string{
+		"host":          "unobservable:veth-not-found",
+		"container:abc": "unobservable:shared-netns",
+	} {
+		h := newHarness(t, t.TempDir())
+		h.r.cfg.Scope = config.ScopeAll
+		c := hostNet("running", map[string]string{"app": "x"})
+		c.NetworkMode = mode
+		h.run(t, c)
+		rec, ok := h.r.Get("c1")
+		if !ok || rec.Status != want || rec.HasPolicy || !rec.Policy.Observe {
+			t.Fatalf("%s: record = %+v, want %s", mode, rec, want)
+		}
+		h.wantCalls(t)
+	}
+}
+
+// Labeled scope (the default) leaves containers without a policy alone, and
+// so does scope all for blocky itself and for blocky.ignore.
+func TestScopeSkipsUnmanagedContainers(t *testing.T) {
+	for name, setup := range map[string]func(*harness, *docker.Container){
+		"labeled": func(*harness, *docker.Container) {},
+		"ignore": func(h *harness, c *docker.Container) {
+			h.r.cfg.Scope = config.ScopeAll
+			c.Labels = map[string]string{"blocky.ignore": "true"}
+		},
+		"self": func(h *harness, c *docker.Container) {
+			h.r.cfg.Scope = config.ScopeAll
+			h.r.self = c.ID
+		},
+	} {
+		h := newHarness(t, t.TempDir())
+		c := hostNet("running", nil)
+		setup(h, &c)
+		h.run(t, c)
+		if rec, ok := h.r.Get("c1"); ok {
+			t.Fatalf("%s: container recorded: %+v", name, rec)
+		}
+		h.wantCalls(t)
+	}
+}
+
+// A policy still fails closed in scope all, even with blocky.ignore; once
+// the policy is gone the container is unpaused and only observed.
+func TestScopeAllKeepsPolicyContainersFailClosed(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.r.cfg.Scope = config.ScopeAll
+	labels := map[string]string{"blocky.ignore": "true"}
+	for k, v := range withPolicy {
+		labels[k] = v
+	}
+	h.run(t, hostNet("running", labels))
+	if rec, _ := h.r.Get("c1"); rec.Status != "paused:veth-not-found" || !rec.HasPolicy {
+		t.Fatalf("record = %+v, want paused:veth-not-found", rec)
+	}
+	h.run(t, hostNet("paused", map[string]string{}))
+	if rec, _ := h.r.Get("c1"); rec.Status != "unobservable:veth-not-found" || rec.HasPolicy {
+		t.Fatalf("record = %+v, want unobservable:veth-not-found", rec)
+	}
+	h.wantCalls(t, "pause c1", "unpause c1")
+}
+
+// A container that loses its policy and then can't be observed must not
+// keep enforcing the old policy on the veth it was attached to.
+func TestUnobservableContainerIsDetached(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.r.cfg.Scope = config.ScopeAll
+	var detached []int
+	h.r.detach = func(ifindex int) error {
+		detached = append(detached, ifindex)
+		return nil
+	}
+	h.r.byID["c1"] = &types.Container{ID: "c1", Name: "web", HasPolicy: true, Status: "active", Ifindexes: []int{7}}
+	h.r.byIfindex[7] = "c1"
+	h.run(t, hostNet("running", nil))
+	rec, _ := h.r.Get("c1")
+	if !slices.Equal(detached, []int{7}) || rec.Status != "unobservable:veth-not-found" || len(rec.Ifindexes) != 0 {
+		t.Fatalf("detached %v, record %+v", detached, rec)
+	}
+	if _, ok := h.r.LookupByIfindex(7); ok {
+		t.Fatal("ifindex 7 still mapped")
 	}
 }

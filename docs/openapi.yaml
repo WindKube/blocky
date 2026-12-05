@@ -552,9 +552,16 @@ components:
         max_rules_per_container:
           format: int64
           type: integer
+        scope:
+          description: "Containers blocky watches: labeled (only those with a policy) or all (the rest observe-only)"
+          enum:
+            - labeled
+            - all
+          type: string
       required:
         - auth_enabled
         - lock_api_objects
+        - scope
         - max_rules_per_container
         - flow_cache_size
       type: object

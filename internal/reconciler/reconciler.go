@@ -25,6 +25,7 @@ import (
 	dnscache "blocky/internal/dns"
 	"blocky/internal/docker"
 	"blocky/internal/netns"
+	"blocky/internal/policy"
 	"blocky/internal/types"
 	"github.com/rs/zerolog"
 )
@@ -53,6 +54,9 @@ type Reconciler struct {
 	readResolvers func(pid int) ([]netip.Addr, error)
 	// prunedRestored is set once links restored from pins were checked.
 	prunedRestored bool
+	// self is blocky's own container ID, never observed.
+	self   string
+	detach func(ifindex int) error
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -78,8 +82,12 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		paused:        map[string]bool{},
 		resolvers:     map[string][]string{},
 		readResolvers: netns.Resolvers,
+		self:          docker.SelfID(),
 		byID:          map[string]*types.Container{},
 		byIfindex:     map[int]string{},
+	}
+	if bm != nil {
+		r.detach = bm.Detach
 	}
 	if cfg.DataDir != "" {
 		r.statePath = filepath.Join(cfg.DataDir, StateFile)
@@ -267,14 +275,22 @@ func (r *Reconciler) reconcileAll(ctx context.Context) {
 	}
 }
 
+// observes reports whether a container no source defines is still watched:
+// only with BLOCKY_SCOPE=all, and never blocky itself or a blocky.ignore one.
+func (r *Reconciler) observes(c docker.Container) bool {
+	return r.cfg.Scope == config.ScopeAll && c.ID != r.self &&
+		!policy.IsEnabled(c.Labels[policy.LabelKeyIgnore])
+}
+
 // reconcile applies the effective policy for one running container. A
-// container no source defines is not managed at all (no record, no BPF). A
-// policy that cannot be applied quarantines the container instead of leaving
-// it unfiltered, and a container the BPF program cannot be attached to is
-// paused.
+// container no source defines is attached observe-only in scope all and not
+// managed at all otherwise (no record, no BPF). A policy that cannot be
+// applied quarantines the container instead of leaving it unfiltered, and a
+// container with a policy the BPF program cannot be attached to is paused.
+// An observed container is never quarantined or paused.
 func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
-	obj, ok := r.store.Resolve(c.Name)
-	if !ok {
+	obj, enrolled := r.store.Resolve(c.Name)
+	if !enrolled && !r.observes(c) {
 		r.applyDetach(c.ID)
 		r.resume(ctx, c)
 		return
@@ -288,8 +304,12 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		return
 	}
 
-	status := "active"
-	pol, err := obj.Policy(r.cfg.MaxRulesPerContainer)
+	status, pol := "observed", types.Policy{Observe: true}
+	var err error
+	if enrolled {
+		status = "active"
+		pol, err = obj.Policy(r.cfg.MaxRulesPerContainer)
+	}
 	if err != nil {
 		status = "quarantined:invalid-config"
 		if obj.Origin == configsrc.OriginDocker {
@@ -305,13 +325,13 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	}
 
 	if c.NetworkMode == "none" {
-		r.record(c, origin, true, pol, "skipped:no-network")
+		r.record(c, origin, enrolled, pol, "skipped:no-network")
 		r.resume(ctx, c)
 		return
 	}
 	// Containers sharing a netns share its veth and so its policy.
 	if strings.HasPrefix(c.NetworkMode, "container:") {
-		r.failClosed(ctx, c, origin, pol, "shared-netns")
+		r.failClosed(ctx, c, origin, enrolled, pol, "shared-netns")
 		return
 	}
 	ifindexes, err := netns.FindHostVeths(c.PID)
@@ -320,8 +340,8 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		if errors.Is(err, netns.ErrUnfilterable) {
 			reason = "unfilterable-interface"
 		}
-		r.log.Warn().Err(err).Str("container", c.ID).Msg("veth lookup failed; pausing")
-		r.failClosed(ctx, c, origin, pol, reason)
+		r.log.Warn().Err(err).Str("container", c.ID).Bool("enrolled", enrolled).Msg("veth lookup failed")
+		r.failClosed(ctx, c, origin, enrolled, pol, reason)
 		return
 	}
 	cur, known := r.Get(c.ID)
@@ -329,23 +349,28 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		reflect.DeepEqual(cur.Policy, pol) && slices.Equal(cur.Ifindexes, ifindexes) {
 		return
 	}
-	if status == "active" {
+	if status == "active" || status == "observed" {
 		for _, ifindex := range ifindexes {
 			if err := r.bpf.Attach(ifindex, pol); err != nil {
 				r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
-					Msg("bpf attach failed; quarantining")
+					Bool("enrolled", enrolled).Msg("bpf attach failed")
+				if !enrolled {
+					r.track(c.ID, ifindexes)
+					r.failClosed(ctx, c, origin, false, pol, "bpf-attach-failed")
+					return
+				}
 				status = "quarantined:bpf-attach-failed"
 				break
 			}
 		}
 	}
-	if status != "active" {
+	if strings.HasPrefix(status, "quarantined") {
 		for _, ifindex := range ifindexes {
 			if err := r.bpf.Quarantine(ifindex); err != nil {
 				r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
 					Msg("bpf quarantine failed; pausing")
 				r.track(c.ID, ifindexes)
-				r.failClosed(ctx, c, origin, pol, "bpf-attach-failed")
+				r.failClosed(ctx, c, origin, true, pol, "bpf-attach-failed")
 				return
 			}
 		}
@@ -362,7 +387,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		ID:        c.ID,
 		Name:      c.Name,
 		Image:     c.Image,
-		HasPolicy: true,
+		HasPolicy: enrolled,
 		Policy:    pol,
 		Origin:    origin,
 		Ifindex:   ifindexes[0],
@@ -406,8 +431,15 @@ func (r *Reconciler) containerResolvers(c docker.Container) []string {
 // (e.g. host networking), so it never runs unfiltered. Only if the pause
 // itself fails is the container left running, with a failed:* status. A
 // container someone else paused stays paused but is not adopted, so blocky
-// never unpauses it.
-func (r *Reconciler) failClosed(ctx context.Context, c docker.Container, origin string, pol types.Policy, reason string) {
+// never unpauses it. A container without a policy (enrolled false) is
+// detached, so no earlier policy stays enforced, and marked unobservable.
+func (r *Reconciler) failClosed(ctx context.Context, c docker.Container, origin string, enrolled bool, pol types.Policy, reason string) {
+	if !enrolled {
+		r.applyDetach(c.ID)
+		r.resume(ctx, c)
+		r.record(c, origin, false, pol, "unobservable:"+reason)
+		return
+	}
 	if c.Status != "paused" {
 		if err := r.docker.Pause(ctx, c.ID); err != nil {
 			r.log.Error().Err(err).Str("container", c.ID).Msg("pause failed; container runs UNFILTERED")
@@ -486,7 +518,7 @@ func (r *Reconciler) detachIfindex(id string, ifindex int) {
 		delete(r.byIfindex, ifindex)
 	}
 	r.mu.Unlock()
-	if err := r.bpf.Detach(ifindex); err != nil {
+	if err := r.detach(ifindex); err != nil {
 		r.log.Error().Err(err).Str("container", id).Int("ifindex", ifindex).
 			Msg("bpf detach failed")
 		return

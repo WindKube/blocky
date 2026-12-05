@@ -40,6 +40,9 @@ type Config struct {
 	// LockAPIObjects makes policies created or updated through the REST API
 	// read-only in the dashboard.
 	LockAPIObjects bool `env:"BLOCKY_LOCK_API_OBJECTS"`
+	// Scope picks the containers blocky watches: ScopeLabeled only those with
+	// a policy, ScopeAll every container (observe-only until it has one).
+	Scope string `env:"BLOCKY_SCOPE"`
 	// With AdminUsername set, the API and the dashboard require credentials:
 	// AdminPassword or a bcrypt AdminPasswordHash.
 	AdminUsername     string `env:"BLOCKY_ADMIN_USERNAME"`
@@ -47,9 +50,16 @@ type Config struct {
 	AdminPasswordHash string `env:"BLOCKY_ADMIN_PASSWORD_HASH" json:"-"`
 }
 
+// Scope values.
+const (
+	ScopeLabeled = "labeled"
+	ScopeAll     = "all"
+)
+
 type fileSettings struct {
 	Settings struct {
-		LockAPIObjects bool `yaml:"lock-api-objects"`
+		LockAPIObjects bool   `yaml:"lock-api-objects"`
+		Scope          string `yaml:"scope"`
 		Admin          struct {
 			Username     string `yaml:"username"`
 			Password     string `yaml:"password"`
@@ -74,6 +84,12 @@ func Load(configFile string) (Config, error) {
 		if cfg, err = withFileSettings(cfg); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.Scope == "" {
+		cfg.Scope = ScopeLabeled
+	}
+	if cfg.Scope != ScopeLabeled && cfg.Scope != ScopeAll {
+		return Config{}, fmt.Errorf("BLOCKY_SCOPE=%q must be labeled|all", cfg.Scope)
 	}
 	if cfg.MaxRulesPerContainer < 1 || cfg.MaxRulesPerContainer > policy.MaxRulesPerKind {
 		return Config{}, fmt.Errorf("BLOCKY_MAX_RULES_PER_CONTAINER=%d outside [1,%d]",
@@ -111,7 +127,7 @@ func withFileSettings(cfg Config) (Config, error) {
 		return Config{}, fmt.Errorf("parse %s: %w", cfg.ConfigFile, err)
 	}
 	s := doc.Settings
-	cfg.LockAPIObjects = s.LockAPIObjects
+	cfg.LockAPIObjects, cfg.Scope = s.LockAPIObjects, s.Scope
 	cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordHash = s.Admin.Username, s.Admin.Password, s.Admin.PasswordHash
 	path := cfg.ConfigFile
 	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD"); ok {

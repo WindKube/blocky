@@ -49,6 +49,7 @@ type settingsOutput struct {
 	Body struct {
 		AuthEnabled          bool   `json:"auth_enabled" doc:"An admin user is configured"`
 		LockAPIObjects       bool   `json:"lock_api_objects" doc:"API policies are read-only in the dashboard"`
+		Scope                string `json:"scope" enum:"labeled,all" doc:"Containers blocky watches: labeled (only those with a policy) or all (the rest observe-only)"`
 		MaxRulesPerContainer int    `json:"max_rules_per_container"`
 		FlowCacheSize        int    `json:"flow_cache_size"`
 		ConfigFile           string `json:"config_file,omitempty"`
@@ -118,7 +119,7 @@ func registerStatus(api huma.API, cfg config.Config, hub *tap.Hub, cache *dnscac
 	}, func(context.Context, *struct{}) (*settingsOutput, error) {
 		out := &settingsOutput{}
 		b := &out.Body
-		b.AuthEnabled, b.LockAPIObjects = cfg.AuthEnabled(), cfg.LockAPIObjects
+		b.AuthEnabled, b.LockAPIObjects, b.Scope = cfg.AuthEnabled(), cfg.LockAPIObjects, cfg.Scope
 		b.MaxRulesPerContainer, b.FlowCacheSize, b.ConfigFile = cfg.MaxRulesPerContainer, cfg.FlowCacheSize, cfg.ConfigFile
 		return out, nil
 	})

@@ -37,6 +37,8 @@ type Options struct {
 // Daemon is a running blocky container. It shares the host's network and
 // PID namespaces, like compose.yaml, so URL is reachable from the test.
 type Daemon struct {
+	// ID is the daemon's own container ID.
+	ID         string
 	URL        string
 	ConfigPath string
 	user, pass string
@@ -128,6 +130,7 @@ func StartDaemon(t *testing.T, o Options) *Daemon {
 			dumpLogs(t, "blocky", c)
 		}
 	})
+	d.ID = c.GetContainerID()
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
