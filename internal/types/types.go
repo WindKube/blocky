@@ -73,7 +73,7 @@ type Container struct {
 	Policy    Policy    `json:"policy"`
 	Origin    string    `json:"origin,omitempty"` // config source the policy came from
 	Ifindex   int       `json:"ifindex"`
-	Status    string    `json:"status"` // active|quarantined|failed|skipped
+	Status    string    `json:"status"` // active|quarantined|paused|failed|skipped
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

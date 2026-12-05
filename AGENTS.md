@@ -44,7 +44,7 @@
 - `blocky_egress` copies `policy_meta` to the stack once; read `m->gen` and the counts from that copy only.
 - `MODE_QUARANTINE` (2) drops all IPv4 with reason `quarantined` (10), checked right after the ethertype, before any header validation (the parser passes malformed packets in other modes). Reason values are mirrored in `events.go` and `types.Reason`.
 - Recent kernels verify a `bpf_loop` callback until its states converge. State kept on the stack with constant cursors (pos 12, 13, ...) never converges and hits the 1M-insn limit; keep walker state in a per-CPU scratch map (`dns_query_scratch`, `dns_resp_scratch`) so the callback sees unknown scalars. Only the CI job `bpf load and policy swap` catches this.
-- Quarantine needs the veth: `failed:veth-not-found` still leaves a container unfiltered, and IPv6 passes in every mode.
+- Quarantine needs the veth. Without one (host network, macvlan, ...) the reconciler `docker pause`s the container (`paused:veth-not-found`, also `paused:bpf-attach-failed`) and unpauses it once no policy applies; only a failed pause leaves it running (`failed:*`). The paused set is in memory: after a daemon restart a container already paused (`State.Status == "paused"`) is adopted, and an external `docker unpause` (subscribed event) clears it and triggers a reconcile, which pauses it again. `--network none` is skipped. IPv6 passes in every mode.
 - No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).
 
 ## REST API and auth (`internal/api`, `internal/auth`)

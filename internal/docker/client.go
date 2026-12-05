@@ -23,6 +23,8 @@ type Client interface {
 	List(ctx context.Context) ([]Container, error)
 	Inspect(ctx context.Context, id string) (Container, error)
 	Events(ctx context.Context) (<-chan Event, <-chan error)
+	Pause(ctx context.Context, id string) error
+	Unpause(ctx context.Context, id string) error
 	Close() error
 }
 
@@ -33,13 +35,16 @@ type Container struct {
 	Image   string
 	PID     int
 	Labels  map[string]string
-	Status  string // running|exited|...
+	Status  string // running|paused|exited|...
 	Created time.Time
+	// NetworkMode is HostConfig.NetworkMode: bridge, host, none, container:<id>
+	// or a network name.
+	NetworkMode string
 }
 
 // Event is a container lifecycle transition we care about.
 type Event struct {
-	Action string // start|die|destroy|update
+	Action string // start|unpause|die|destroy|update
 	ID     string
 	Name   string
 	Labels map[string]string
@@ -96,15 +101,34 @@ func (s *sdkClient) Inspect(ctx context.Context, id string) (Container, error) {
 	if info.Config != nil {
 		image = info.Config.Image
 	}
+	networkMode := ""
+	if info.HostConfig != nil {
+		networkMode = string(info.HostConfig.NetworkMode)
+	}
 	return Container{
-		ID:      info.ID,
-		Name:    name,
-		Image:   image,
-		PID:     info.State.Pid,
-		Labels:  info.Config.Labels,
-		Status:  info.State.Status,
-		Created: created,
+		ID:          info.ID,
+		Name:        name,
+		Image:       image,
+		PID:         info.State.Pid,
+		Labels:      info.Config.Labels,
+		Status:      info.State.Status,
+		Created:     created,
+		NetworkMode: networkMode,
 	}, nil
+}
+
+func (s *sdkClient) Pause(ctx context.Context, id string) error {
+	if err := s.c.ContainerPause(ctx, id); err != nil {
+		return fmt.Errorf("pause %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *sdkClient) Unpause(ctx context.Context, id string) error {
+	if err := s.c.ContainerUnpause(ctx, id); err != nil {
+		return fmt.Errorf("unpause %s: %w", id, err)
+	}
+	return nil
 }
 
 func (s *sdkClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
@@ -114,6 +138,7 @@ func (s *sdkClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
 	f := filters.NewArgs()
 	f.Add("type", "container")
 	f.Add("event", "start")
+	f.Add("event", "unpause")
 	f.Add("event", "die")
 	f.Add("event", "destroy")
 	f.Add("event", "update")
