@@ -302,7 +302,9 @@ static __always_inline int parse_dns_qname(struct __sk_buff *skb,
     __u32 avail = skb_len - payload_off;
     if (avail < DNS_HEADER_LEN + 2u) return -1;
     __u32 to_load = avail < DNS_SCAN_LEN ? avail : DNS_SCAN_LEN;
-    if (to_load > DNS_SCAN_LEN) to_load = DNS_SCAN_LEN;   /* verifier hint */
+    /* Keep clang from folding away bounds the verifier needs to see. */
+    asm volatile("" : "+r"(to_load));
+    if (to_load < DNS_HEADER_LEN + 2u || to_load > DNS_SCAN_LEN) return -1;
     if (bpf_skb_load_bytes(skb, payload_off, ctx->buf, to_load) < 0) return -1;
 
     /* QDCOUNT at offset 4..6 of the DNS header, big-endian. */
@@ -902,7 +904,8 @@ int blocky_response(struct __sk_buff *skb)
     __u32 avail = skb_len - payload_off;
     if (avail < DNS_HEADER_LEN + 4u) return TC_ACT_OK;
     __u32 to_load = avail < DNS_RESP_SCAN_LEN ? avail : DNS_RESP_SCAN_LEN;
-    if (to_load > DNS_RESP_SCAN_LEN) to_load = DNS_RESP_SCAN_LEN; /* verifier */
+    asm volatile("" : "+r"(to_load));
+    if (to_load < DNS_HEADER_LEN + 4u || to_load > DNS_RESP_SCAN_LEN) return TC_ACT_OK;
 
     __u32 zero = 0;
     struct dns_resp_ctx_t *rctx = bpf_map_lookup_elem(&dns_resp_scratch, &zero);
