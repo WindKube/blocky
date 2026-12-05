@@ -66,13 +66,14 @@ func TestConfigSources(t *testing.T) {
 	yamlC := helpers.StartClient(t, p, "blocky-e2e-yaml", nil)
 	apiC := helpers.StartClient(t, p, "blocky-e2e-api", nil)
 	uiC := helpers.StartClient(t, p, "blocky-e2e-ui", nil)
-	shadow := helpers.StartClient(t, p, "blocky-e2e-shadow", labels("ports", "8080"))
+	labelled := helpers.StartClient(t, p, "blocky-e2e-labelled", labels("ports", "443"))
 
 	d := helpers.StartDaemon(t, helpers.Options{Config: `containers:
   - container: blocky-e2e-yaml
     allowed-https-domains: [allowed.test]
 `})
-	d.WaitContainer(t, shadow.Name, active("docker"))
+
+	d.WaitContainer(t, labelled.Name, active("docker"))
 
 	t.Run("yaml file", func(t *testing.T) {
 		d.WaitContainer(t, yamlC.Name, active("file"))
@@ -155,17 +156,20 @@ func TestConfigSources(t *testing.T) {
 	})
 
 	t.Run("labels shadow other sources", func(t *testing.T) {
-		b := wantStatus(t, d, http.MethodPut, "/api/v1/policies/"+shadow.Name, `{"allowed_https_domains":["allowed.test"]}`, http.StatusCreated)
-		var pol policy
-		if err := json.Unmarshal(b, &pol); err != nil || pol.Active || pol.ShadowedBy != "docker" {
-			t.Fatalf("api policy under a label: %s %v", b, err)
+		// The API refuses names labels define, so the API policy comes first.
+		wantStatus(t, d, http.MethodPut, "/api/v1/policies/blocky-e2e-shadow", `{"allowed_https_domains":["allowed.test"]}`, http.StatusCreated)
+		shadow := helpers.StartClient(t, p, "blocky-e2e-shadow", labels("ports", "8080"))
+		d.WaitContainer(t, shadow.Name, active("docker"))
+		if pol := getPolicy(t, d, "/api/v1/policies/"+shadow.Name+"?origin=api"); pol.Active || pol.ShadowedBy != "docker" {
+			t.Fatalf("api policy under a label: %+v", pol)
 		}
 		expect(t, "label's port", shadow.HTTP(t), true)
 		expect(t, "api's name", shadow.HTTPS(t, allowed, true), false)
-		wantFormError(t, d, "/rules", url.Values{"name": {shadow.Name}, "ports": {"443"}})
 		if pol := getPolicy(t, d, "/api/v1/policies/"+shadow.Name+"?origin=docker"); !pol.Active || !pol.ReadOnly {
 			t.Fatalf("label policy: %+v", pol)
 		}
+		wantStatus(t, d, http.MethodPut, "/api/v1/policies/blocky-e2e-labelled", `{}`, http.StatusConflict)
+		wantFormError(t, d, "/rules", url.Values{"name": {shadow.Name}, "ports": {"443"}})
 		wantStatus(t, d, http.MethodDelete, "/api/v1/policies/"+shadow.Name, "", http.StatusNoContent)
 	})
 
