@@ -105,6 +105,58 @@ jobs:
           clang-tidy-18 internal/bpf/blocky.c
           clang-tidy-18 --extra-arg=-U__TARGET_ARCH_x86 --extra-arg=-D__TARGET_ARCH_arm64 internal/bpf/blocky.c
 
+  veristat:
+    name: bpf verifier budget
+    # Instruction counts depend on the kernel's verifier: the baseline is
+    # recorded on this image's kernel.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERISTAT_VERSION: v0.5.1
+      VERISTAT_SHA256: 124c2abc6d4c19427953b4c0d6c2224ea61c932a3ed799c14c2472f6eb0524da
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install BPF toolchain and veristat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev
+          curl -sSfL -o /tmp/veristat.tgz "https://github.com/libbpf/veristat/releases/download/${VERISTAT_VERSION}/veristat-${VERISTAT_VERSION}-amd64.tar.gz"
+          echo "${VERISTAT_SHA256}  /tmp/veristat.tgz" | sha256sum -c -
+          tar -xzf /tmp/veristat.tgz -C /tmp veristat
+          sudo install -m 0755 /tmp/veristat /usr/local/bin/veristat
+
+      - name: Compile the eBPF program
+        run: go generate ./...
+
+      - name: Compare with the baseline
+        working-directory: internal/bpf
+        run: |
+          uname -r
+          sudo veristat -q -o csv -e file,prog,verdict,insns,states blockybpf_x86_bpfel.o | tee /tmp/veristat.csv
+          veristat -C -e file,prog,verdict,insns,states veristat.csv /tmp/veristat.csv
+          # Fails on +20% instructions, 800k of the 1M limit, a verifier
+          # rejection, or a program missing from either side.
+          veristat -C -o csv -e file,prog,verdict,insns \
+            -f 'insns_pct>20' -f 'insns_b>800000' -f 'verdict_b=failure' \
+            veristat.csv /tmp/veristat.csv > /tmp/over.csv
+          if [ "$(wc -l < /tmp/over.csv)" -gt 1 ]; then
+            cat /tmp/over.csv
+            echo "::error::Verifier budget exceeded. If the growth is intended, replace internal/bpf/veristat.csv with the CSV printed above."
+            exit 1
+          fi
+
   test:
     name: build and unit tests
     runs-on: ubuntu-latest

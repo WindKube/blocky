@@ -130,6 +130,12 @@ tasks:
     cmds:
       - sudo -E env "PATH=$(dirname $(readlink -f $(which go))):$PATH" go test -tags 'integration' -count=1 ./internal/bpf/...
 
+  veristat:baseline:
+    desc: Re-record internal/bpf/veristat.csv (verified insns per program; needs root and veristat)
+    dir: internal/bpf
+    cmds:
+      - sudo veristat -q -o csv -e file,prog,verdict,insns,states blockybpf_x86_bpfel.o > veristat.csv
+
   e2e:
     desc: Run end-to-end tests (rootful docker; builds the image unless $BLOCKY_E2E_IMAGE is set)
     cmds:
