@@ -160,11 +160,16 @@ func (s *sdkClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
 				if !ok {
 					return
 				}
-				out <- Event{
+				ev := Event{
 					Action: string(m.Action),
 					ID:     m.Actor.ID,
 					Name:   m.Actor.Attributes["name"],
 					Labels: m.Actor.Attributes,
+				}
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return
 				}
 			case e, ok := <-errs:
 				if !ok || e == nil {

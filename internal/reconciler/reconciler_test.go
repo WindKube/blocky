@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -175,5 +176,73 @@ func TestResolversPersistAcrossRestart(t *testing.T) {
 	h.r.handleEvent(t.Context(), docker.Event{Action: "destroy", ID: "c1"})
 	if _, ok := newHarness(t, dir).r.resolvers["c1"]; ok {
 		t.Fatal("resolvers kept after destroy")
+	}
+}
+
+type listingDocker struct {
+	fakeDocker
+	lists  [][]docker.Container
+	cancel context.CancelFunc
+}
+
+// Events breaks the stream at once, as a Docker restart does.
+func (f *listingDocker) Events(context.Context) (<-chan docker.Event, <-chan error) {
+	f.calls = append(f.calls, "events")
+	errs := make(chan error, 1)
+	errs <- errors.New("docker restarted")
+	return make(chan docker.Event), errs
+}
+
+func (f *listingDocker) List(context.Context) ([]docker.Container, error) {
+	f.calls = append(f.calls, "list")
+	l := f.lists[0]
+	f.lists = f.lists[1:]
+	if len(f.lists) == 0 {
+		f.cancel()
+	}
+	return l, nil
+}
+
+// Run subscribes before listing, and after the event stream breaks lists
+// again and forgets containers that went away in the gap.
+func TestRunResyncsAfterEventStreamBreaks(t *testing.T) {
+	old := reconnectDelay
+	reconnectDelay = 0
+	t.Cleanup(func() { reconnectDelay = old })
+	h := newHarness(t, t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	fd := &listingDocker{cancel: cancel,
+		lists: [][]docker.Container{{hostNet("running", withPolicy)}, {}}}
+	h.r.docker = fd
+
+	if err := h.r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"events", "list", "pause c1", "events", "list"}; !slices.Equal(fd.calls, want) {
+		t.Fatalf("docker calls = %v, want %v", fd.calls, want)
+	}
+	if rec, ok := h.r.Get("c1"); ok {
+		t.Fatalf("gone container still recorded: %+v", rec)
+	}
+}
+
+// A container restarted under the same ID (dockerd restart without
+// live-restore) has a new PID and veth, so it is reconciled again even
+// though its policy did not change.
+func TestRestartedContainerIsReconciledAgain(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	c := hostNet("running", withPolicy)
+	c.NetworkMode = "none"
+	h.run(t, c)
+	h.r.byID["c1"].Status = "active" // as if attached
+
+	h.run(t, c)
+	if rec, _ := h.r.Get("c1"); rec.Status != "active" {
+		t.Fatalf("same PID: status = %q, want the short-circuit to keep active", rec.Status)
+	}
+	c.PID++
+	h.run(t, c)
+	if rec, _ := h.r.Get("c1"); rec.Status != "skipped:no-network" || rec.PID != c.PID {
+		t.Fatalf("new PID: record = %+v, want reconciled again", rec)
 	}
 }

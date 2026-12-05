@@ -108,41 +108,52 @@ func (r *Reconciler) saveState() {
 	}
 }
 
-// Run blocks until ctx is canceled. Returns on docker event-stream errors only
-// if the daemon's own ctx isn't canceled.
-func (r *Reconciler) Run(ctx context.Context) error {
-	if err := r.seed(ctx); err != nil {
-		r.log.Error().Err(err).Msg("initial seed encountered errors")
-	}
+var reconnectDelay = 2 * time.Second
 
+// Run blocks until ctx is canceled. It subscribes to Docker events before
+// listing containers, so a container started during the list is not missed,
+// and lists again after every reconnect, since events in the gap are lost.
+func (r *Reconciler) Run(ctx context.Context) error {
 	for {
-		err := r.consumeEvents(ctx)
-		if err == nil {
-			// consumeEvents returns nil only when ctx is canceled.
+		err := r.syncAndWatch(ctx)
+		if ctx.Err() != nil {
 			return nil
 		}
-		if ctx.Err() != nil {
-			// Returning nil here is intentional: a context cancellation is
-			// the requested shutdown path, not an unhandled failure.
-			return nil //nolint:nilerr // ctx.Err() drove the loop exit
-		}
-		r.log.Error().Err(err).Msg("docker event stream broke; reconnecting in 2s")
+		r.log.Error().Err(err).Msg("docker sync failed; reconnecting")
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(reconnectDelay):
 		case <-ctx.Done():
 			return nil
 		}
 	}
 }
 
+func (r *Reconciler) syncAndWatch(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events, errs := r.docker.Events(ctx)
+	if err := r.seed(ctx); err != nil {
+		return err
+	}
+	return r.consumeEvents(ctx, events, errs)
+}
+
+// seed makes the registry match the running containers: it is the initial
+// sync and the resync after the event stream broke.
 func (r *Reconciler) seed(ctx context.Context) error {
 	containers, err := r.docker.List(ctx)
 	if err != nil {
 		return fmt.Errorf("docker list: %w", err)
 	}
-	r.log.Info().Int("count", len(containers)).Msg("seeding from running containers")
+	r.log.Info().Int("count", len(containers)).Msg("syncing running containers")
+	r.running = map[string]docker.Container{}
 	for _, c := range containers {
 		r.running[c.ID] = c
+	}
+	for _, rec := range r.Snapshot() {
+		if _, ok := r.running[rec.ID]; !ok {
+			r.applyDetach(rec.ID)
+		}
 	}
 	// A container blocky paused that is gone or stopped is not paused any more.
 	for id := range r.paused {
@@ -166,12 +177,11 @@ func (r *Reconciler) seed(ctx context.Context) error {
 	return nil
 }
 
-func (r *Reconciler) consumeEvents(ctx context.Context) error {
-	events, errs := r.docker.Events(ctx)
+func (r *Reconciler) consumeEvents(ctx context.Context, events <-chan docker.Event, errs <-chan error) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return ctx.Err()
 		case <-r.changes:
 			r.reconcileAll(ctx)
 		case e, ok := <-events:
@@ -259,7 +269,9 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
 	}
-	if cur, ok := r.Get(c.ID); ok && cur.Status == status && cur.Origin == origin &&
+	// A container restarted under the same ID (dockerd restart without
+	// live-restore) has a new PID and veth: never short-circuit it.
+	if cur, ok := r.Get(c.ID); ok && cur.PID == c.PID && cur.Status == status && cur.Origin == origin &&
 		reflect.DeepEqual(cur.Policy, pol) {
 		return
 	}
@@ -303,6 +315,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		Origin:    origin,
 		Ifindex:   ifindex,
 		Status:    status,
+		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}
@@ -425,6 +438,7 @@ func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p
 		Origin:    origin,
 		Ifindex:   ifindex,
 		Status:    status,
+		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}
