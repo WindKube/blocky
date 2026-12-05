@@ -22,6 +22,12 @@ components:
           type: integer
         image:
           type: string
+        ips:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         name:
           type: string
         origin:
@@ -157,6 +163,49 @@ components:
         - ip
         - name
       type: object
+    Edge:
+      additionalProperties: false
+      properties:
+        first_seen:
+          format: date-time
+          type: string
+        id:
+          type: string
+        last_seen:
+          format: date-time
+          type: string
+        ports:
+          items:
+            $ref: "#/components/schemas/PortStat"
+          type:
+            - array
+            - "null"
+        queries:
+          description: "DNS edges only: names queried, newest first (at most 8)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        source:
+          type: string
+        target:
+          type: string
+        verdict:
+          enum:
+            - allow
+            - drop
+            - mixed
+          type: string
+      required:
+        - id
+        - source
+        - target
+        - verdict
+        - first_seen
+        - last_seen
+        - ports
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -288,6 +337,68 @@ components:
       required:
         - flows
       type: object
+    GraphFlowsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GraphFlowsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        flows:
+          description: Newest first, from the in-memory flow ring (BLOCKY_FLOW_CACHE_SIZE)
+          items:
+            $ref: "#/components/schemas/FlowEvent"
+          type:
+            - array
+            - "null"
+      required:
+        - flows
+      type: object
+    GraphOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GraphOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        edges:
+          items:
+            $ref: "#/components/schemas/Edge"
+          type:
+            - array
+            - "null"
+        generated_at:
+          format: date-time
+          type: string
+        nodes:
+          items:
+            $ref: "#/components/schemas/Node"
+          type:
+            - array
+            - "null"
+        revision:
+          format: int64
+          minimum: 0
+          type: integer
+        truncated:
+          description: More edges matched than limit
+          type: boolean
+        window:
+          type: string
+      required:
+        - window
+        - generated_at
+        - revision
+        - truncated
+        - nodes
+        - edges
+      type: object
     HealthOutputBody:
       additionalProperties: false
       properties:
@@ -362,6 +473,51 @@ components:
             - "null"
       required:
         - containers
+      type: object
+    Node:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        image:
+          type: string
+        ips:
+          description: "Domain nodes only: addresses seen, newest first (at most 16)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        kind:
+          enum:
+            - container
+            - domain
+            - ip
+            - dns
+            - other
+          type: string
+        label:
+          type: string
+        mode:
+          description: Containers only
+          enum:
+            - observe
+            - enforce
+          type: string
+        scope:
+          description: IP nodes only
+          enum:
+            - private
+            - public
+            - ipv6
+          type: string
+        status:
+          description: "Containers only: the container's status, or gone"
+          type: string
+      required:
+        - id
+        - kind
+        - label
       type: object
     Policy:
       additionalProperties: false
@@ -527,6 +683,51 @@ components:
         observe:
           description: Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only.
           type: boolean
+      type: object
+    PortStat:
+      additionalProperties: false
+      properties:
+        allowed:
+          format: int64
+          minimum: 0
+          type: integer
+        dropped:
+          format: int64
+          minimum: 0
+          type: integer
+        flows:
+          description: Distinct flows (5-tuples), not packets
+          format: int64
+          minimum: 0
+          type: integer
+        last_seen:
+          format: date-time
+          type: string
+        port:
+          description: "0: ports beyond the per-edge cap"
+          format: int32
+          maximum: 65535
+          minimum: 0
+          type: integer
+        proto:
+          type: string
+        reasons:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        reply:
+          description: Replies from this exposed port of the source container, not flows it opened
+          type: boolean
+      required:
+        - port
+        - proto
+        - flows
+        - allowed
+        - dropped
+        - reasons
+        - last_seen
       type: object
     SettingsOutputBody:
       additionalProperties: false
@@ -735,6 +936,144 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Recent flow events from the in-memory ring buffer
+  /api/v1/graph:
+    get:
+      description: Edges aggregate flows from one container to one destination (domain, IP, DNS resolver or another blocky container), with per-port counts since the edge was first seen. Supports If-None-Match with the returned ETag.
+      operationId: get-graph
+      parameters:
+        - description: Only edges with a flow in this window
+          explode: false
+          in: query
+          name: window
+          schema:
+            default: 1h
+            description: Only edges with a flow in this window
+            enum:
+              - 5m
+              - 15m
+              - 1h
+              - 6h
+              - 24h
+            type: string
+        - description: Container name or ID prefix; repeatable. Keeps edges from or to it.
+          explode: true
+          in: query
+          name: container
+          schema:
+            description: Container name or ID prefix; repeatable. Keeps edges from or to it.
+            items:
+              type: string
+            type:
+              - array
+              - "null"
+        - description: Repeatable; default all
+          explode: true
+          in: query
+          name: verdict
+          schema:
+            description: Repeatable; default all
+            items:
+              enum:
+                - allow
+                - drop
+              type: string
+            type:
+              - array
+              - "null"
+        - description: Include DNS resolver nodes (port 53)
+          explode: false
+          in: query
+          name: include_dns
+          schema:
+            default: false
+            description: Include DNS resolver nodes (port 53)
+            type: boolean
+        - description: Include destinations known only by IP
+          explode: false
+          in: query
+          name: include_ip
+          schema:
+            default: true
+            description: Include destinations known only by IP
+            type: boolean
+        - description: Most recently seen edges returned
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 500
+            description: Most recently seen edges returned
+            format: int64
+            maximum: 5000
+            minimum: 1
+            type: integer
+        - in: header
+          name: If-None-Match
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GraphOutputBody"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: "Connection graph: containers, the destinations they reach and the verdicts"
+      tags:
+        - status
+  /api/v1/graph/flows:
+    get:
+      operationId: get-graph-flows
+      parameters:
+        - description: Container name or ID prefix
+          explode: false
+          in: query
+          name: container
+          schema:
+            description: Container name or ID prefix
+            type: string
+        - description: Node ID from GET /graph, e.g. d:example.com
+          explode: false
+          in: query
+          name: node
+          schema:
+            description: Node ID from GET /graph, e.g. d:example.com
+            type: string
+        - explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GraphFlowsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Recent flows behind a graph node or edge
+      tags:
+        - status
   /api/v1/health:
     get:
       operationId: health

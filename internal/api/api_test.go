@@ -17,8 +17,10 @@ import (
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
+	"blocky/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/rs/zerolog"
@@ -31,6 +33,8 @@ type testServer struct {
 	t     *testing.T
 	h     http.Handler
 	store *configsrc.Store
+	graph *graph.Graph
+	flows *tap.FlowCache
 }
 
 func newTestServer(t *testing.T, cfg config.Config) *testServer {
@@ -63,11 +67,12 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 	if cfg.DataDir == "" {
 		cfg.DataDir = dir
 	}
-	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store})
+	g := graph.New(graph.Limits{MaxEdges: 100, MaxDestPerContainer: 100, Retention: time.Hour}, rec)
+	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store, Graph: g})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testServer{t: t, h: s.engine, store: store}
+	return &testServer{t: t, h: s.engine, store: store, graph: g, flows: flows}
 }
 
 func (s *testServer) do(method, path, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -160,7 +165,7 @@ func TestPolicyCRUD(t *testing.T) {
 func TestStatusEndpoints(t *testing.T) {
 	s := newTestServer(t, config.Config{LockAPIObjects: true, Scope: config.ScopeAll})
 	for _, p := range []string{"/api/v1/health", "/api/v1/containers", "/api/v1/flows", "/api/v1/stats?window=5m",
-		"/api/v1/dns/cache", "/api/v1/settings", "/api/v1/openapi.json", "/v1/health", "/v1/containers"} {
+		"/api/v1/dns/cache", "/api/v1/settings", "/api/v1/graph", "/api/v1/graph/flows", "/api/v1/openapi.json", "/v1/health", "/v1/containers"} {
 		if w := s.do("GET", p, ""); w.Code != 200 {
 			t.Errorf("GET %s: status %d: %s", p, w.Code, w.Body)
 		}
@@ -178,6 +183,61 @@ func TestStatusEndpoints(t *testing.T) {
 	}
 	if w := s.do("POST", "/api/v1/auth/token", ""); w.Code != 404 {
 		t.Errorf("token without admin user: status %d, want 404", w.Code)
+	}
+}
+
+func TestGraph(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+	now := time.Now()
+	for _, ev := range []types.FlowEvent{
+		{Timestamp: now, ContainerID: "aaaaaaaaaaaa1", ContainerName: "web", DstIP: "1.2.3.4", DstPort: 443,
+			Protocol: "tcp", Name: "api.example.com", Verdict: types.VerdictAllow, Reason: types.ReasonSNIAllowed},
+		{Timestamp: now, ContainerID: "aaaaaaaaaaaa1", ContainerName: "web", DstIP: "9.9.9.9", DstPort: 22,
+			Protocol: "tcp", Verdict: types.VerdictDrop, Reason: types.ReasonPortBlocked},
+	} {
+		s.flows.Add(ev)
+		s.graph.Observe(ev)
+	}
+
+	type snap struct {
+		Window string
+		Nodes  []graph.Node
+		Edges  []graph.Edge
+	}
+	w := s.do("GET", "/api/v1/graph?window=5m", "")
+	g := decode[snap](t, w)
+	if g.Window != "5m" || len(g.Nodes) != 3 || len(g.Edges) != 2 {
+		t.Fatalf("graph = %+v", g)
+	}
+	etag := w.Header().Get("ETag")
+	if w := s.do("GET", "/api/v1/graph?window=5m", "", "If-None-Match", etag); w.Code != http.StatusNotModified {
+		t.Errorf("If-None-Match: status %d", w.Code)
+	}
+	if w := s.do("GET", "/api/v1/graph?window=5m&verdict=drop", "", "If-None-Match", etag); w.Code != 200 {
+		t.Errorf("other filter, same ETag: status %d", w.Code)
+	}
+
+	g = decode[snap](t, s.do("GET", "/api/v1/graph?verdict=drop&container=web&container=nope", ""))
+	if len(g.Edges) != 1 || g.Edges[0].Target != "ip:9.9.9.9" || g.Edges[0].Verdict != "drop" {
+		t.Errorf("drop filter = %+v", g.Edges)
+	}
+	g = decode[snap](t, s.do("GET", "/api/v1/graph?include_ip=false", ""))
+	if len(g.Edges) != 1 || g.Edges[0].Target != "d:api.example.com" {
+		t.Errorf("include_ip=false = %+v", g.Edges)
+	}
+	g = decode[snap](t, s.do("GET", "/api/v1/graph?container=other", ""))
+	if g.Nodes == nil || g.Edges == nil || len(g.Edges) != 0 {
+		t.Errorf("empty graph must have [] lists: %+v", g)
+	}
+	for _, bad := range []string{"window=2d", "verdict=audit", "limit=0"} {
+		if w := s.do("GET", "/api/v1/graph?"+bad, ""); w.Code != 422 {
+			t.Errorf("%s: status %d", bad, w.Code)
+		}
+	}
+
+	fl := decode[struct{ Flows []types.FlowEvent }](t, s.do("GET", "/api/v1/graph/flows?container=web&node=d:api.example.com", ""))
+	if len(fl.Flows) != 1 || fl.Flows[0].Name != "api.example.com" {
+		t.Errorf("graph flows = %+v", fl.Flows)
 	}
 }
 

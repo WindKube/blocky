@@ -119,3 +119,19 @@
 - `policy_meta` (4096) and `ct` are shared with observed containers: observed veths can exhaust `policy_meta` so a later enrolled container fails to attach (and is paused), and observed flows evict enforced ct entries. Keep README "Scope" in step when changing map sizes.
 - Blocky's own container is found from `/proc/self/mountinfo` (`/containers/<id>/hostname|hosts|resolv.conf`, `docker.SelfID`); it is host-network, so without the check it shows as `unobservable`. `e2e` `Daemon.ID` asserts it is not recorded.
 - `config.Scope` has no `envDefault`: `withFileSettings` re-runs `env.Parse`, which would overwrite the file's `scope:` with the default. `Load` defaults it to `labeled` afterwards.
+
+## Connection graph (`internal/graph`, Map page)
+
+- `Graph.Observe` is called from `tap.Hub.publish` under the hub lock, not as a subscriber (subscribers drop events on overflow). Keep it O(1) and non-blocking. It may call `Registry.LookupByIP` (reconciler RLock); it must never call back into the hub.
+- Container-to-container edges map a destination IP to an attached container through the Docker network IPs recorded at reconcile (`types.Container.IPs`). Only the sender's edge exists, because events are egress only. `IPs` are refreshed when `network connect`/`disconnect` re-runs `reconcile` (the veth set changes, so the unchanged-policy short-circuit doesn't apply).
+- Replies to inbound connections normally emit nothing (blocky_response's ct entry short-circuits them). They surface only when that entry is gone (policy change: new gen) or the port isn't exposed, judged as a new flow to the client's ephemeral port. The graph keys a flow whose source port is in `Policy.Inbound` by that port with `reply: true`, and folds ports beyond `maxPortsPerEdge` into port 0, so ephemeral ports can't grow an edge without bound.
+- `GET /api/v1/graph`'s ETag hashes the filtered nodes and edges, not `revision`: edges age out of the window without a revision bump.
+- No `audit` verdict yet: observe mode reports `allow` from the kernel. Add it with the kernel flag (design doc §4.3), not by guessing in userspace.
+- huma schema names `Node`, `Edge` and `PortStat` are taken by the graph types.
+- The map is plain SVG (no vendored graph library). e2e finds elements by node ID: `#map .node[data-id='d:<name>']`, `#map .edge[data-target=...]`. IDs are `c:<id12>`, `d:<name>`, `ip:<addr>`, `dns:<addr>`, `o:<id12>` (per-container overflow) and `if:<ifindex>` (unknown container).
+- e2e: a dropped connection to another container needs no listener there (the SYN is dropped), so a plain curl client works as the target.
+- Previewing the dashboard without BPF or rootful Docker: a throwaway `main` that calls `api.New` with a graph filled by `Observe`, plus `chromedp/headless-shell` run with its default entrypoint and `-p 9222:9222` (passing `--remote-debugging-port` breaks its socat 9222→9223 proxy), reached over the host's LAN IP.
+
+## Stacked PRs
+
+- `gh stack init` branches from the *local* `main`, which can be stale (and checked out in another worktree, so `git branch -f main` fails). Check `git log -1` after init and `git reset --hard origin/main` if needed.

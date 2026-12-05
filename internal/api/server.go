@@ -22,6 +22,7 @@ import (
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"blocky/internal/web"
@@ -48,6 +49,7 @@ type Deps struct {
 	DNS       *dnscache.Cache
 	FlowCache *tap.FlowCache
 	Store     *configsrc.Store
+	Graph     *graph.Graph
 }
 
 // Prefix is the versioned REST API root.
@@ -138,6 +140,7 @@ func Register(engine *gin.Engine, cfg config.Config, a *auth.Auth, d Deps) huma.
 	registerHealth(g)
 	registerContainers(g, d.Rec)
 	registerFlows(g, d.FlowCache)
+	registerGraph(g, d.Graph, d.FlowCache)
 	registerPolicies(g, d.Store, d.Rec)
 	registerStatus(g, cfg, d.Hub, d.DNS, d.Rec)
 	registerAuth(g, a)

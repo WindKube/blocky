@@ -1,0 +1,52 @@
+package views
+
+import "blocky/internal/web/static"
+
+// MapData is the payload for the /map route.
+type MapData struct {
+	Meta       PageMeta
+	Containers []string
+}
+
+// Map is the connection graph: managed containers on the left, the
+// destinations they reached on the right. map.js polls /api/v1/graph and
+// draws it as SVG.
+templ Map(d MapData) {
+	@Layout(d.Meta) {
+		<link rel="stylesheet" href={ static.URL("map.css") }/>
+		<div class="card">
+			<div class="card__head">
+				<div class="card__title"><span>Connections</span></div>
+				<span class="card__sub" id="map-status" aria-live="polite"></span>
+			</div>
+			<form id="map-filters" class="map-filters">
+				<label>
+					<span class="map-filters__label">Container</span>
+					<select name="container" class="btn">
+						<option value="">all</option>
+						for _, c := range d.Containers {
+							<option value={ c }>{ c }</option>
+						}
+					</select>
+				</label>
+				<fieldset>
+					<legend class="map-filters__label">Verdict</legend>
+					<label><input type="checkbox" name="verdict" value="allow" checked/> allow</label>
+					<label><input type="checkbox" name="verdict" value="drop" checked/> drop</label>
+				</fieldset>
+				<fieldset>
+					<legend class="map-filters__label">Destinations</legend>
+					<label><input type="checkbox" name="ip" checked/> IP only</label>
+					<label><input type="checkbox" name="dns"/> DNS resolvers</label>
+				</fieldset>
+			</form>
+			<div class="map-body">
+				<div id="map" class="map-canvas" data-range={ d.Meta.Range }></div>
+				<aside id="map-detail" class="map-detail" aria-label="Selection details" aria-live="polite">
+					<p class="map-detail__hint">Select a container, destination or connection.</p>
+				</aside>
+			</div>
+		</div>
+		<script defer src={ static.URL("map.js") }></script>
+	}
+}

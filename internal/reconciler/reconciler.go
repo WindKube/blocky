@@ -392,6 +392,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		Origin:    origin,
 		Ifindex:   ifindexes[0],
 		Ifindexes: ifindexes,
+		IPs:       c.IPs,
 		Status:    status,
 		PID:       c.PID,
 		CreatedAt: c.Created,
@@ -568,6 +569,18 @@ func (r *Reconciler) LookupByIfindex(ifindex int) (types.Container, bool) {
 		return types.Container{}, false
 	}
 	return *rec, true
+}
+
+// LookupByIP returns the attached container that owns ip on a Docker network.
+func (r *Reconciler) LookupByIP(ip string) (types.Container, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, c := range r.byID {
+		if c.Ifindex != 0 && slices.Contains(c.IPs, ip) {
+			return *c, true
+		}
+	}
+	return types.Container{}, false
 }
 
 // Snapshot returns a copy of every known container record. Used by the API.

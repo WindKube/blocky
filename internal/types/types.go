@@ -87,6 +87,7 @@ type Container struct {
 	Ifindex   int       `json:"ifindex"`          // first of Ifindexes
 	Ifindexes []int     `json:"-"`                // host-side veth of every interface
 	PID       int       `json:"-"`
+	IPs       []string  `json:"ips,omitempty"`
 	Status    string    `json:"status"` // active|quarantined|paused|failed|skipped
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`

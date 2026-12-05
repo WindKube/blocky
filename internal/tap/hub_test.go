@@ -237,3 +237,22 @@ func TestHub_UnsubscribeClosesChannel(t *testing.T) {
 		t.Fatal("unsubscribe did not close the channel")
 	}
 }
+
+type recorder struct{ seqs []uint64 }
+
+func (r *recorder) Observe(ev types.FlowEvent) { r.seqs = append(r.seqs, ev.Seq) }
+
+func TestHub_ObserverSeesEveryEvent(t *testing.T) {
+	in := make(chan types.FlowEvent, 8)
+	h := tap.New(in, nil, nil, nil, &fakeRegistry{}, zerolog.Nop())
+	rec := &recorder{}
+	h.SetObserver(rec)
+	for i := 0; i < 3; i++ {
+		in <- types.FlowEvent{Verdict: types.VerdictAllow}
+	}
+	close(in)
+	_ = h.Run(context.Background())
+	if len(rec.seqs) != 3 || rec.seqs[2] != 3 {
+		t.Fatalf("observed seqs = %v, want [1 2 3]", rec.seqs)
+	}
+}

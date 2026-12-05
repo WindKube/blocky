@@ -24,6 +24,12 @@ type Registry interface {
 	LookupByIfindex(ifindex int) (types.Container, bool)
 }
 
+// Observer sees every published event, in order, under the hub lock, so it
+// must not block. Implemented by the connection graph.
+type Observer interface {
+	Observe(types.FlowEvent)
+}
+
 // SubscriberFilter restricts which events a single subscriber receives.
 type SubscriberFilter struct {
 	Container string        // matches container ID prefix or exact name; empty = all
@@ -51,6 +57,7 @@ type Hub struct {
 	cache     *dns.Cache
 	flowCache *FlowCache
 	registry  Registry
+	observer  Observer
 	log       zerolog.Logger
 	bufSize   int
 
@@ -76,6 +83,9 @@ func New(in <-chan types.FlowEvent, resolved <-chan bpf.DNSResolved, cache *dns.
 		subscribers: map[uint64]*Subscriber{},
 	}
 }
+
+// SetObserver registers o. Call it before Run.
+func (h *Hub) SetObserver(o Observer) { h.observer = o }
 
 // Subscribe registers a new subscriber. Caller must Unsubscribe when done.
 func (h *Hub) Subscribe(f SubscriberFilter) *Subscriber {
@@ -179,6 +189,9 @@ func (h *Hub) publish(ev types.FlowEvent) {
 	ev.Seq = h.seqCounter
 	if h.flowCache != nil {
 		h.flowCache.Add(ev)
+	}
+	if h.observer != nil {
+		h.observer.Observe(ev)
 	}
 	h.broadcastLocked(ev)
 }

@@ -1,7 +1,7 @@
 package components
 
 // Sidebar renders the left navigation rail. activeView is one of:
-//   "dashboard" | "containers" | "traffic" | "dns" | "rules" | "settings"
+//   "dashboard" | "containers" | "traffic" | "map" | "dns" | "rules" | "settings"
 templ Sidebar(activeView string) {
 	<nav class="sidebar" aria-label="Main">
 		<div class="sidebar__brand">
@@ -14,6 +14,7 @@ templ Sidebar(activeView string) {
 			@navItem("/", "dashboard", "Dashboard", "", "", activeView)
 			@navItem("/containers", "containers", "Containers", "", "", activeView)
 			@navItemLive("/traffic", "traffic", "Live traffic", activeView)
+			@navItem("/map", "map", "Map", "", "", activeView)
 			@navItem("/dns", "dns", "DNS", "", "", activeView)
 			@navItem("/rules", "rules", "Rules", "", "", activeView)
 		</div>
@@ -92,6 +93,13 @@ templ navIcon(id string) {
 		case "traffic":
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
 				<path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+			</svg>
+		case "map":
+			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+				<circle cx="5" cy="12" r="2.5"></circle>
+				<circle cx="19" cy="5" r="2.5"></circle>
+				<circle cx="19" cy="19" r="2.5"></circle>
+				<path d="M7.5 11 16.5 6M7.5 13l9 5"></path>
 			</svg>
 		case "dns":
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
