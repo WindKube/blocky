@@ -19,6 +19,7 @@
 - Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
 - No ruleset or required checks on `main` (owner decision; `allow_auto_merge` stays off). The only CI gate is the one in `dependabot-auto-merge.yml`; human PRs rely on reading `gh pr checks` before merging.
+- Auto-merges are done with `GITHUB_TOKEN`, and GitHub doesn't start workflows for pushes made with that token, so a Dependabot merge triggers neither `ci` nor `release-drafter` on `main`. Accepted (no PAT/App): the PR was already tested, and the draft release is rebuilt from all merged PRs on the next non-bot push to `main`. Until then the draft's Dependencies section is stale; run `release-drafter` via workflow_dispatch to refresh it sooner.
 - CI job `bpf load and policy swap` is the only place the program goes through the verifier: `go test -c -tags integration` as the user, then `sudo ./bpf.test` (a `go test` under sudo loses the setup-go PATH). It attaches to a veth in a throwaway netns; ports used there need a listener, so a failed connect means a drop.
 
 ## Releases
