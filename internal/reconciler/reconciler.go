@@ -322,6 +322,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 			if err := r.bpf.Quarantine(ifindex); err != nil {
 				r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
 					Msg("bpf quarantine failed; pausing")
+				r.track(c.ID, ifindexes)
 				r.failClosed(ctx, c, origin, pol, "bpf-attach-failed")
 				return
 			}
@@ -421,6 +422,24 @@ func (r *Reconciler) setStatus(id, status string) {
 	if c, ok := r.running[id]; ok {
 		c.Status = status
 		r.running[id] = c
+	}
+}
+
+// track adds ifindexes to id's record before a failure path records it, so
+// a program attached to some of them is still detached later.
+func (r *Reconciler) track(id string, ifindexes []int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.byID[id]
+	if !ok {
+		rec = &types.Container{ID: id}
+		r.byID[id] = rec
+	}
+	for _, ifindex := range ifindexes {
+		if !slices.Contains(rec.Ifindexes, ifindex) {
+			rec.Ifindexes = append(rec.Ifindexes, ifindex)
+		}
+		r.byIfindex[ifindex] = id
 	}
 }
 

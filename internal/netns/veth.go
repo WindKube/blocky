@@ -33,8 +33,12 @@ func FindHostVeths(pid int) ([]int, error) {
 	done := make(chan result, 1)
 	go func() {
 		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		ifindexes, err := hostVeths(pid)
+		ifindexes, restored, err := hostVeths(pid)
+		// A thread stuck in the container netns must never run other
+		// goroutines: exiting while locked makes the runtime kill it.
+		if restored {
+			runtime.UnlockOSThread()
+		}
 		done <- result{ifindexes, err}
 	}()
 	r := <-done
@@ -44,25 +48,34 @@ func FindHostVeths(pid int) ([]int, error) {
 	return r.ifindexes, nil
 }
 
-func hostVeths(pid int) ([]int, error) {
+// hostVeths reports restored = false when the thread could not go back to
+// the host netns.
+func hostVeths(pid int) (ifindexes []int, restored bool, err error) {
 	host, err := netns.Get()
 	if err != nil {
-		return nil, fmt.Errorf("get host netns: %w", err)
+		return nil, true, fmt.Errorf("get host netns: %w", err)
 	}
 	defer func() { _ = host.Close() }()
 	target, err := netns.GetFromPid(pid)
 	if err != nil {
-		return nil, fmt.Errorf("get netns: %w", err)
+		return nil, true, fmt.Errorf("get netns: %w", err)
 	}
 	defer func() { _ = target.Close() }()
 	if host.Equal(target) {
-		return nil, fmt.Errorf("%w: host network namespace", ErrUnfilterable)
+		return nil, true, fmt.Errorf("%w: host network namespace", ErrUnfilterable)
 	}
 	if err := netns.Set(target); err != nil {
-		return nil, fmt.Errorf("enter netns: %w", err)
+		return nil, true, fmt.Errorf("enter netns: %w", err)
 	}
-	defer func() { _ = netns.Set(host) }()
+	ifindexes, err = linkedVeths(host)
+	if rerr := netns.Set(host); rerr != nil {
+		return nil, false, errors.Join(err, fmt.Errorf("restore host netns: %w", rerr))
+	}
+	return ifindexes, true, err
+}
 
+// linkedVeths runs inside the container netns.
+func linkedVeths(host netns.NsHandle) ([]int, error) {
 	links, err := netlink.LinkList()
 	if err != nil {
 		return nil, fmt.Errorf("list links: %w", err)

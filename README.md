@@ -205,7 +205,8 @@ applied (an invalid label with no valid policy from another source, or a
 failed BPF map write) is **quarantined**: all its traffic but ARP is dropped with
 reason `quarantined` until the policy is fixed. A container with a policy that
 blocky can't attach to at all (no host-side veth: `--network host`, a
-macvlan or ipvlan network, or `--network container:...`, which shares another
+macvlan, ipvlan or overlay network (Swarm or attachable overlay: the veth's
+peer is in the overlay's namespace, not the host's), or `--network container:...`, which shares another
 container's veth) is **paused** (`docker pause`, status `paused:*`) instead of running unfiltered;
 blocky unpauses it once the policy is removed, also across daemon restarts
 (it remembers which containers it paused in `$BLOCKY_DATA_DIR`). `--network none` containers are
