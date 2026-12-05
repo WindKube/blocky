@@ -108,6 +108,8 @@ templ statusBadge(status string) {
 		default:
 			if strings.HasPrefix(status, "skipped") {
 				<span class="badge is-muted"><span class="dotmark"></span>skipped</span>
+			} else if strings.HasPrefix(status, "quarantined") {
+				<span class="badge is-block"><span class="dotmark"></span>quarantined</span>
 			} else if strings.HasPrefix(status, "failed") {
 				<span class="badge is-block"><span class="dotmark"></span>failed</span>
 			} else {

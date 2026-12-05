@@ -174,6 +174,15 @@ The YAML file and the dashboard are validated as a whole: an invalid entry
 matcher doesn't enforce yet) rejects the edit and the previous policies stay
 in force. An invalid file at startup stops the daemon.
 
+A policy change is swapped into the kernel atomically: every packet sees either
+the old or the new policy, never a mix. Verdicts cached under the old policy
+are dropped, so the container's open connections are judged again; open tcp/443
+connections can't be re-checked mid-stream (no ClientHello) and are cut, and
+clients reconnect under the new policy. A container whose policy can't be
+applied (an invalid label with no valid policy from another source, or a
+failed BPF map write) is **quarantined**: all its IPv4 traffic is dropped with
+reason `quarantined` until the policy is fixed.
+
 ## Examples
 
 ```sh

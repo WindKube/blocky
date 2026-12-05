@@ -18,6 +18,7 @@
 
 - Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
+- CI job `bpf load and policy swap` is the only place the program goes through the verifier: `go test -c -tags integration` as the user, then `sudo ./bpf.test` (a `go test` under sudo loses the setup-go PATH). It attaches to a veth in a throwaway netns; ports used there need a listener, so a failed connect means a drop.
 
 ## Releases
 
@@ -27,9 +28,20 @@
 
 - Policies are keyed by container *name*, not ID. The reconciler feeds Docker labels into the store (`DockerLabels.Set/Upsert/Remove`); that source doesn't talk to Docker itself.
 - Precedence is whole-object: docker › file › api › ui, no field merging. Change `configsrc.Precedence` and the README table together.
-- Every source except Docker labels is all-or-nothing on reload: one bad object keeps the previous snapshot. Docker labels stay per container: an invalid label is kept with `Error` set, `Resolve` skips it in favour of the next valid source, and only with no valid source does the container stay unfiltered (as before).
+- Every source except Docker labels is all-or-nothing on reload: one bad object keeps the previous snapshot. Docker labels stay per container: an invalid label is kept with `Error` set, `Resolve` skips it in favour of the next valid source, and only with no valid source is the container quarantined (status `quarantined:invalid-label`).
 - Non-Docker sources reject `*.` wildcards because the kernel suffix matcher is a no-op; labels still accept them for backwards compatibility.
 - yaml.v3 `Decode` returns `io.EOF` for a file with only comments or whitespace; treat it as an empty config, not a parse error.
 - `Source.Watch` must return immediately (start a goroutine if needed): the store registers watchers before the first load so no change is missed.
 - Writes only go through `Store.Create/Update/Delete(actor, ...)`; ownership is checked there, so the dashboard and the API share the same rules.
 - Dashboard write routes have cross-site protection (`http.CrossOriginProtection`) but no authentication yet.
+
+## BPF policy maps (`internal/bpf`)
+
+- Rule and port keys are `{gen, ...}`, not `{ifindex, ...}`; `policy_meta[ifindex].gen` selects them. Never update rules in place: write a new gen, flip `policy_meta`, delete the old gen (`policyTable.write`). A failed write leaves the old policy live.
+- Gens come from one counter per daemon and are never reused, so `ct` (keyed by gen) needs no flush on policy change or ifindex reuse. Side effect: a policy change cuts that container's open tcp/443 flows (the next data packet isn't a ClientHello, so `tls-parse-failed`). Unchanged policies are not rewritten (the reconciler compares before attaching), so other containers are unaffected.
+- The policy maps are `BPF_F_NO_PREALLOC`: a preallocated hash map recycles a deleted element at once, under a program still reading it.
+- `blocky_egress` copies `policy_meta` to the stack once; read `m->gen` and the counts from that copy only.
+- `MODE_QUARANTINE` (2) drops all IPv4 with reason `quarantined` (10), checked right after the ethertype, before any header validation (the parser passes malformed packets in other modes). Reason values are mirrored in `events.go` and `types.Reason`.
+- Recent kernels verify a `bpf_loop` callback until its states converge. State kept on the stack with constant cursors (pos 12, 13, ...) never converges and hits the 1M-insn limit; keep walker state in a per-CPU scratch map (`dns_query_scratch`, `dns_resp_scratch`) so the callback sees unknown scalars. Only the CI job `bpf load and policy swap` catches this.
+- Quarantine needs the veth: `failed:veth-not-found` still leaves a container unfiltered, and IPv6 passes in every mode.
+- No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).

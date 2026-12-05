@@ -36,6 +36,7 @@ const (
 	reasonCTDenied         uint8 = 7
 	reasonPortAllowed      uint8 = 8
 	reasonPortBlocked      uint8 = 9
+	reasonQuarantined      uint8 = 10
 )
 
 // kernelFlowEvent mirrors struct flow_event_t in blocky.c.
@@ -289,6 +290,8 @@ func reasonFromKernel(r uint8) types.Reason {
 		return types.ReasonPortAllowed
 	case reasonPortBlocked:
 		return types.ReasonPortBlocked
+	case reasonQuarantined:
+		return types.ReasonQuarantined
 	default:
 		return types.ReasonNoPolicy
 	}

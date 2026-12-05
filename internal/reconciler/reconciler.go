@@ -154,7 +154,9 @@ func (r *Reconciler) reconcileAll() {
 }
 
 // reconcile applies the effective policy for one running container. A
-// container no source defines is not managed at all (no record, no BPF).
+// container no source defines is not managed at all (no record, no BPF). A
+// policy that cannot be applied quarantines the container instead of leaving
+// it unfiltered.
 func (r *Reconciler) reconcile(c docker.Container) {
 	obj, ok := r.store.Resolve(c.Name)
 	if !ok {
@@ -163,25 +165,25 @@ func (r *Reconciler) reconcile(c docker.Container) {
 	}
 	origin := string(obj.Origin)
 
-	pol, err := obj.Policy(r.cfg.MaxRulesPerContainer)
-	if err != nil {
-		status := "skipped:invalid-config"
-		if obj.Origin == configsrc.OriginDocker {
-			status = "skipped:invalid-label"
-		}
-		r.log.Warn().Err(err).Str("container", c.ID).Str("origin", origin).
-			Msg("invalid policy; skipping")
-		r.applyDetach(c.ID)
-		r.record(c, origin, false, types.Policy{}, status)
-		return
-	}
 	if c.PID <= 0 {
 		r.log.Warn().Str("container", c.ID).Msg("container has no PID; skipping")
 		r.applyDetach(c.ID)
 		r.record(c, origin, false, types.Policy{}, "skipped:no-pid")
 		return
 	}
-	if cur, ok := r.Get(c.ID); ok && cur.Status == "active" && cur.Origin == origin &&
+
+	status := "active"
+	pol, err := obj.Policy(r.cfg.MaxRulesPerContainer)
+	if err != nil {
+		status = "quarantined:invalid-config"
+		if obj.Origin == configsrc.OriginDocker {
+			status = "quarantined:invalid-label"
+		}
+		r.log.Warn().Err(err).Str("container", c.ID).Str("origin", origin).
+			Msg("invalid policy; quarantining")
+		pol = types.Policy{}
+	}
+	if cur, ok := r.Get(c.ID); ok && cur.Status == status && cur.Origin == origin &&
 		reflect.DeepEqual(cur.Policy, pol) {
 		return
 	}
@@ -192,11 +194,21 @@ func (r *Reconciler) reconcile(c docker.Container) {
 		r.record(c, origin, true, pol, "failed:veth-not-found")
 		return
 	}
-	if err := r.bpf.Attach(ifindex, pol); err != nil {
-		r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
-			Msg("bpf attach failed")
-		r.record(c, origin, true, pol, "failed:bpf-attach-failed")
-		return
+	if status == "active" {
+		err = r.bpf.Attach(ifindex, pol)
+		if err != nil {
+			r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
+				Msg("bpf attach failed; quarantining")
+			status = "quarantined:bpf-attach-failed"
+		}
+	}
+	if status != "active" {
+		if err := r.bpf.Quarantine(ifindex); err != nil {
+			r.log.Error().Err(err).Str("container", c.ID).Int("ifindex", ifindex).
+				Msg("bpf quarantine failed")
+			r.record(c, origin, true, pol, "failed:bpf-attach-failed")
+			return
+		}
 	}
 
 	r.mu.Lock()
@@ -208,7 +220,7 @@ func (r *Reconciler) reconcile(c docker.Container) {
 		Policy:    pol,
 		Origin:    origin,
 		Ifindex:   ifindex,
-		Status:    "active",
+		Status:    status,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}
@@ -221,8 +233,8 @@ func (r *Reconciler) reconcile(c docker.Container) {
 	r.mu.Unlock()
 
 	r.log.Info().Str("container", c.ID).Str("name", c.Name).Int("ifindex", ifindex).
-		Str("origin", origin).Strs("exact", pol.Exact).Strs("suffix", pol.Suffix).
-		Uints16("ports", pol.Ports).Msg("attached")
+		Str("origin", origin).Str("status", status).Strs("exact", pol.Exact).
+		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Msg("attached")
 }
 
 func (r *Reconciler) applyDetach(id string) {
