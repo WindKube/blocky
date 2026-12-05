@@ -112,7 +112,9 @@ func TestPolicySwapOnVeth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("gen 1 (8080)", map[int]bool{8080: true, 9090: false})
-	waitEvent(t, m, 9090, types.ReasonPortBlocked)
+	waitEvent(t, m, "port-blocked :9090", func(ev types.FlowEvent) bool {
+		return ev.DstPort == 9090 && ev.Reason == types.ReasonPortBlocked
+	})
 
 	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{9090}}); err != nil {
 		t.Fatal(err)
@@ -123,7 +125,15 @@ func TestPolicySwapOnVeth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("quarantine", map[int]bool{8080: false, 9090: false})
-	waitEvent(t, m, 9090, types.ReasonQuarantined)
+	waitEvent(t, m, "quarantined connect", func(ev types.FlowEvent) bool {
+		return ev.DstIP == hostIP && ev.Reason == types.ReasonQuarantined
+	})
+	// A truncated IPv4 header (dropped unjudged by the parser in other modes)
+	// must still hit the quarantine drop.
+	sendTruncatedIPv4(t, ns, host.HardwareAddr)
+	waitEvent(t, m, "quarantined truncated frame", func(ev types.FlowEvent) bool {
+		return ev.DstIP != hostIP && ev.Reason == types.ReasonQuarantined
+	})
 
 	if err := m.Detach(host.Index); err != nil {
 		t.Fatal(err)
@@ -131,18 +141,30 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	check("detached", map[int]bool{8080: true, 9090: true})
 }
 
-func waitEvent(t *testing.T, m *bpf.Manager, dport uint16, reason types.Reason) {
+func waitEvent(t *testing.T, m *bpf.Manager, what string, match func(types.FlowEvent) bool) {
 	t.Helper()
 	deadline := time.After(3 * time.Second)
 	for {
 		select {
 		case ev := <-m.Events():
-			if ev.DstPort == dport && ev.Reason == reason {
+			if match(ev) {
 				return
 			}
 		case <-deadline:
-			t.Errorf("no %s event for dport %d", reason, dport)
+			t.Errorf("no event: %s", what)
 			return
 		}
 	}
+}
+
+// sendTruncatedIPv4 sends an Ethernet frame with an IPv4 ethertype and only 3
+// bytes of IP header from inside ns to the host veth.
+func sendTruncatedIPv4(t *testing.T, ns string, dst net.HardwareAddr) {
+	t.Helper()
+	script := fmt.Sprintf(`import socket
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("bc%s", 0))
+s.send(bytes.fromhex("%s") + s.getsockname()[4] + b"\x08\x00\x45\x00\x00")`,
+		ns[4:], strings.ReplaceAll(dst.String(), ":", ""))
+	run(t, "ip", "netns", "exec", ns, "python3", "-c", script)
 }

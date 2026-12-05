@@ -41,6 +41,7 @@
 - Gens come from one counter per daemon and are never reused, so `ct` (keyed by gen) needs no flush on policy change or ifindex reuse. Side effect: a policy change cuts that container's open tcp/443 flows (the next data packet isn't a ClientHello, so `tls-parse-failed`). Unchanged policies are not rewritten (the reconciler compares before attaching), so other containers are unaffected.
 - The policy maps are `BPF_F_NO_PREALLOC`: a preallocated hash map recycles a deleted element at once, under a program still reading it.
 - `blocky_egress` copies `policy_meta` to the stack once; read `m->gen` and the counts from that copy only.
-- `MODE_QUARANTINE` (2) drops all IPv4 with reason `quarantined` (10). Reason values are mirrored in `events.go` and `types.Reason`.
+- `MODE_QUARANTINE` (2) drops all IPv4 with reason `quarantined` (10), checked right after the ethertype, before any header validation (the parser passes malformed packets in other modes). Reason values are mirrored in `events.go` and `types.Reason`.
+- Recent kernels verify a `bpf_loop` callback until its states converge. State kept on the stack with constant cursors (pos 12, 13, ...) never converges and hits the 1M-insn limit; keep walker state in a per-CPU scratch map (`dns_query_scratch`, `dns_resp_scratch`) so the callback sees unknown scalars. Only the CI job `bpf load and policy swap` catches this.
 - Quarantine needs the veth: `failed:veth-not-found` still leaves a container unfiltered, and IPv6 passes in every mode.
 - No local clang: `docker build --target builder -t blocky-builder .`, then `docker cp` `/src/internal/bpf/blockybpf_{arm64,x86}_bpfel.{go,o}` out of a `docker create`d container to get the real bindings (works on rootless Docker; loading BPF does not).
