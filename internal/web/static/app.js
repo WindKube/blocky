@@ -22,9 +22,9 @@ window.__blockyToggleTheme = function () {
 };
 
 // ── Recent traffic: pause/resume row prepending ───────────────────────────
-// Every WS message is a flow row, swapped out-of-band by the ws extension
-// (htmx:beforeSwap never fires for those). While paused, cancel the message
-// before it is swapped; polls keep working.
+// WS messages are flow rows or policy-control updates, swapped out-of-band
+// by the ws extension (htmx:beforeSwap never fires for those). While paused,
+// cancel the rows before they are swapped; control updates still apply.
 window.__blockyTogglePause = function () {
     window.__blockyPaused = !window.__blockyPaused;
     var btn = document.getElementById('flow-pause');
@@ -35,7 +35,7 @@ window.__blockyTogglePause = function () {
     }
 };
 document.addEventListener('htmx:wsBeforeMessage', function (e) {
-    if (window.__blockyPaused) e.preventDefault();
+    if (window.__blockyPaused && String(e.detail.message).lastIndexOf('<tbody', 0) === 0) e.preventDefault();
 });
 
 (function () {

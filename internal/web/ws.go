@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"blocky/internal/configsrc"
 	"blocky/internal/tap"
 	"blocky/internal/types"
 	"blocky/internal/web/views/components"
@@ -15,6 +16,9 @@ import (
 // maxReplayRows matches MAX_ROWS in app.js: the browser keeps no more rows
 // than this, so replaying the rest of the flow cache is wasted bandwidth.
 const maxReplayRows = 500
+
+// maxTrackedCtls bounds the policy controls a connection keeps up to date.
+const maxTrackedCtls = 500
 
 // The default CheckOrigin refuses browser requests from another origin.
 var upgrader = websocket.Upgrader{
@@ -45,19 +49,54 @@ func (h *Handler) WS(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
+	// On the traffic view rows carry allow/block controls; every change in
+	// the store re-renders the ones already sent.
+	withPolicy := c.Query("view") == "traffic" && h.store != nil
+	var policyChanged <-chan struct{}
+	ctls := newCtlSet(maxTrackedCtls)
+	if withPolicy {
+		ch := h.store.Subscribe()
+		defer h.store.Unsubscribe(ch)
+		policyChanged = ch
+	}
+
 	filters := make(chan Filter, 1)
 	go h.readFilterMessages(ctx, cancel, conn, filters)
 
 	const writeWait = 5 * time.Second
 	var buf bytes.Buffer
+	write := func() error {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+		return conn.WriteMessage(websocket.TextMessage, buf.Bytes())
+	}
 	writeRow := func(ev types.FlowEvent) error {
 		buf.Reset()
-		if err := components.FlowRow(ev).Render(ctx, &buf); err != nil {
+		var row []components.PolicyCtl
+		if withPolicy {
+			for _, t := range flowTargets(ev) {
+				pc := h.policyCtl(ev.ContainerName, t)
+				row = append(row, pc)
+				ctls.add(pc.Key, ev.ContainerName, t)
+			}
+		}
+		if err := components.FlowRow(ev, withPolicy, row).Render(ctx, &buf); err != nil {
 			h.log.Warn().Err(err).Msg("render flow row")
 			return err
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
-		return conn.WriteMessage(websocket.TextMessage, buf.Bytes())
+		return write()
+	}
+	writeCtls := func() error {
+		buf.Reset()
+		for _, k := range ctls.order {
+			e := ctls.m[k]
+			if err := components.PolicyCtlUpdate(h.policyCtl(e.container, e.target)).Render(ctx, &buf); err != nil {
+				return err
+			}
+		}
+		if buf.Len() == 0 {
+			return nil
+		}
+		return write()
 	}
 	// Rows are prepended (afterbegin), so send oldest first.
 	replay := func(events []types.FlowEvent) error {
@@ -82,7 +121,12 @@ func (h *Handler) WS(c *gin.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-policyChanged:
+			if err := writeCtls(); err != nil {
+				return
+			}
 		case filter = <-filters:
+			ctls.reset()
 			recent := h.hub.Recent()
 			if n := len(recent); n > 0 && recent[n-1].Seq > lastSeq {
 				lastSeq = recent[n-1].Seq
@@ -129,4 +173,36 @@ func (h *Handler) readFilterMessages(ctx context.Context, cancel context.CancelF
 			return
 		}
 	}
+}
+
+type ctlEntry struct {
+	container string
+	target    configsrc.Target
+}
+
+// ctlSet remembers the controls sent on a connection, oldest first, dropping
+// the oldest beyond max (the browser trims old rows too).
+type ctlSet struct {
+	max   int
+	m     map[string]ctlEntry
+	order []string
+}
+
+func newCtlSet(max int) *ctlSet { return &ctlSet{max: max, m: map[string]ctlEntry{}} }
+
+func (s *ctlSet) add(key, container string, t configsrc.Target) {
+	if _, ok := s.m[key]; ok {
+		return
+	}
+	s.m[key] = ctlEntry{container, t}
+	s.order = append(s.order, key)
+	if len(s.order) > s.max {
+		delete(s.m, s.order[0])
+		s.order = s.order[1:]
+	}
+}
+
+func (s *ctlSet) reset() {
+	s.m = map[string]ctlEntry{}
+	s.order = nil
 }

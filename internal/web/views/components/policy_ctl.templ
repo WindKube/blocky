@@ -1,0 +1,115 @@
+package components
+
+// PolicyCtl is the allow/block control for one destination of one container.
+type PolicyCtl struct {
+	// Key is a CSS class shared by every copy of the control on the page, so
+	// one out-of-band swap updates them all.
+	Key       string
+	Container string
+	Target    string
+	Label     string
+	// State is allowed, blocked, would-block (observe mode), observed (no
+	// rules) or invalid.
+	State string
+	Allow CtlAction
+	Block CtlAction
+}
+
+// CtlAction is one button of a PolicyCtl.
+type CtlAction struct {
+	On bool
+	// Title says what the button does, or why it is unavailable.
+	Title   string
+	Confirm string
+}
+
+// Toast is the result of a policy change from the live view.
+type Toast struct {
+	Error string
+	Text  string
+	// Undo, when set, restores the policy as it was before the change.
+	Undo *Undo
+}
+
+// Undo carries the policy before and after a change, as JSON rule sets.
+type Undo struct {
+	Container string
+	Before    string
+	After     string
+}
+
+// PolicyCtlUpdate re-renders every copy of a control after a policy change.
+templ PolicyCtlUpdate(c PolicyCtl) {
+	@policyCtl(c, true)
+}
+
+templ policyCtl(c PolicyCtl, oob bool) {
+	<span
+		class={ "pctl", c.Key }
+		data-target={ c.Target }
+		data-state={ c.State }
+		if oob {
+			hx-swap-oob={ "outerHTML:." + c.Key }
+		}
+	>
+		<span class="pctl__label mono" title={ c.Target }>{ c.Label }</span>
+		<span class={ "pctl__state", "is-" + c.State }>{ stateText(c.State) }</span>
+		@ctlButton(c, "allow", "+", c.Allow)
+		@ctlButton(c, "block", "−", c.Block)
+	</span>
+}
+
+templ ctlButton(c PolicyCtl, verb, icon string, a CtlAction) {
+	if a.On {
+		<button
+			type="button"
+			class={ "pctl__btn", "is-" + verb }
+			aria-label={ verb + " " + c.Label + " for " + c.Container }
+			title={ a.Title }
+			hx-post={ "/rules/" + c.Container + "/" + verb }
+			hx-vals={ templ.JSONString(map[string]string{"target": c.Target}) }
+			hx-target="#policy-toast"
+			if a.Confirm != "" {
+				hx-confirm={ a.Confirm }
+			}
+		>{ icon }</button>
+	} else {
+		<button
+			type="button"
+			class={ "pctl__btn", "is-" + verb }
+			aria-label={ verb + " " + c.Label + " for " + c.Container }
+			aria-disabled="true"
+			title={ a.Title }
+		>{ icon }</button>
+	}
+}
+
+templ PolicyToast(t Toast) {
+	if t.Error != "" {
+		<div class="toast is-error"><span class="badge is-block">error</span><span class="toast__text">{ t.Error }</span></div>
+	} else {
+		<div class="toast">
+			<span class="badge is-allow">ok</span>
+			<span class="toast__text">{ t.Text }</span>
+			if t.Undo != nil {
+				<button
+					type="button"
+					class="btn"
+					hx-post={ "/rules/" + t.Undo.Container + "/undo" }
+					hx-vals={ templ.JSONString(map[string]string{"before": t.Undo.Before, "after": t.Undo.After}) }
+					hx-target="#policy-toast"
+				>Undo</button>
+			}
+		</div>
+	}
+}
+
+func stateText(s string) string {
+	switch s {
+	case "would-block":
+		return "would block"
+	case "observed":
+		return "no rules"
+	}
+	return s
+}

@@ -14,7 +14,8 @@ import (
 // uses "the content of the node, not the node itself" for non-outerHTML swap
 // methods. With hx-swap-oob on a bare <tr>, the unwrap dumps the <td>
 // children directly into the target tbody, dropping the <tr> entirely.
-templ FlowRow(ev types.FlowEvent) {
+// withPolicy adds the cell holding ctls, the row's allow/block controls.
+templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl) {
 	<tbody hx-swap-oob="afterbegin:#flow-rows">
 		<tr
 			class="anim-in"
@@ -35,11 +36,21 @@ templ FlowRow(ev types.FlowEvent) {
 					<span class="domain__favicon">{ FirstUpper(flowName(ev)) }</span>
 					<span class="domain__name">{ flowName(ev) }</span>
 					<span class="mono faint" style="font-size:11px;">:{ strconv.Itoa(int(ev.DstPort)) }</span>
+					if withPolicy && ev.Name != "" {
+						<span class="mono faint" style="font-size:11px;" title="Policies match names (TLS SNI) and ports, not IPs: a domain rule covers every IP the name resolves to">{ ev.DstIP }</span>
+					}
 				</div>
 			</td>
 			<td class="mono" style="font-size:11.5px; color:var(--text-muted); text-transform:uppercase;">{ ev.Protocol }</td>
 			<td class="num"><span class="faint">—</span></td>
 			<td class="num"><span class="faint">—</span></td>
+			if withPolicy {
+				<td><div class="pctls">
+					for _, c := range ctls {
+						@policyCtl(c, false)
+					}
+				</div></td>
+			}
 		</tr>
 	</tbody>
 }

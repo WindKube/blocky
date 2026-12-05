@@ -1,0 +1,164 @@
+package configsrc
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"blocky/internal/docker"
+)
+
+func dom(d string) Target { return Target{Domain: d} }
+func port(p int) Target   { return Target{Port: p} }
+
+func TestParseTarget(t *testing.T) {
+	for in, want := range map[string]Target{"domain:API.Example.com": dom("api.example.com"), "port:8080": port(8080)} {
+		if got, err := ParseTarget(in); err != nil || got != want {
+			t.Errorf("ParseTarget(%q) = %v, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4"} {
+		if _, err := ParseTarget(in); err == nil {
+			t.Errorf("ParseTarget(%q): no error", in)
+		}
+	}
+}
+
+func TestPasses(t *testing.T) {
+	legacy := Object{Domains: []string{"a.com"}}
+	ports := Object{Ports: []int{53, 443}}
+	both := Object{Domains: []string{"a.com"}, Ports: []int{53, 443}}
+	no443 := Object{Domains: []string{"a.com"}, Ports: []int{8080}}
+	for _, c := range []struct {
+		o    Object
+		t    Target
+		want bool
+	}{
+		{Object{}, dom("x.com"), true},
+		{Object{}, port(22), true},
+		{legacy, dom("A.com"), true},
+		{legacy, dom("b.com"), false},
+		{legacy, port(53), true},
+		{legacy, port(8080), false},
+		{ports, dom("b.com"), true},
+		{ports, port(443), true},
+		{ports, port(8080), false},
+		{both, dom("a.com"), true},
+		{both, dom("b.com"), false},
+		{no443, dom("a.com"), false},
+		{no443, port(8080), true},
+	} {
+		if got := c.o.Passes(c.t); got != c.want {
+			t.Errorf("%+v.Passes(%v) = %v, want %v", c.o, c.t, got, c.want)
+		}
+	}
+}
+
+func TestAllowBlock(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		in    Object
+		allow bool
+		t     Target
+		want  Object
+		err   error
+	}{
+		{"first allow stays observe", Object{}, true, dom("a.com"), Object{Domains: []string{"a.com"}, Observe: true}, nil},
+		{"first port allow", Object{}, true, port(8080), Object{Ports: []int{8080}, Observe: true}, nil},
+		{"allow domain", Object{Domains: []string{"a.com"}}, true, dom("b.com"), Object{Domains: []string{"a.com", "b.com"}}, nil},
+		{"allow domain adds 443", Object{Ports: []int{8080}}, true, dom("a.com"), Object{Domains: []string{"a.com"}, Ports: []int{8080, 443}}, nil},
+		{"allow passing is a no-op", Object{Ports: []int{443}}, true, dom("a.com"), Object{Ports: []int{443}}, nil},
+		{"allow port", Object{Ports: []int{443}}, true, port(8080), Object{Ports: []int{443, 8080}}, nil},
+		{"allow port in legacy mode", Object{Domains: []string{"a.com"}}, true, port(8080), Object{Domains: []string{"a.com"}}, ErrModeChange},
+		{"block domain", Object{Domains: []string{"a.com", "b.com"}}, false, dom("B.com"), Object{Domains: []string{"a.com"}}, nil},
+		{"block last domain drops 443", Object{Domains: []string{"a.com"}, Ports: []int{443, 8080}}, false, dom("a.com"), Object{Ports: []int{8080}}, nil},
+		{"block port", Object{Ports: []int{443, 8080}}, false, port(8080), Object{Ports: []int{443}}, nil},
+		{"block blocked is a no-op", Object{Ports: []int{443}}, false, port(22), Object{Ports: []int{443}}, nil},
+		{"block via broader rule", Object{Ports: []int{443}}, false, dom("a.com"), Object{Ports: []int{443}}, ErrNotListed},
+		{"block resolver dns", Object{Domains: []string{"a.com"}}, false, port(53), Object{Domains: []string{"a.com"}}, ErrNotListed},
+		{"block last enforced rule", Object{Domains: []string{"a.com"}}, false, dom("a.com"), Object{}, ErrLastRule},
+		{"block last observed rule", Object{Domains: []string{"a.com"}, Observe: true}, false, dom("a.com"), Object{Observe: true}, nil},
+		{"block without rules", Object{Observe: true}, false, dom("a.com"), Object{Observe: true}, ErrNoRules},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := c.in
+			beforeDomains := slices.Clone(c.in.Domains)
+			var got Object
+			var err error
+			if c.allow {
+				got, err = c.in.Allow(c.t)
+			} else {
+				got, err = c.in.Block(c.t)
+			}
+			if !errors.Is(err, c.err) {
+				t.Fatalf("err = %v, want %v", err, c.err)
+			}
+			if c.err == nil && !got.SameRules(c.want) {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+			if !slices.Equal(before.Domains, beforeDomains) {
+				t.Errorf("input mutated: %v", before.Domains)
+			}
+		})
+	}
+}
+
+func TestStoreEdit(t *testing.T) {
+	ctx := context.Background()
+	labels := NewDockerLabels()
+	labels.Set([]docker.Container{labelled("c1", "web", nil)})
+	api := NewLocal(OriginAPI, filepath.Join(t.TempDir(), "api.json"))
+	_ = api.Put(ctx, Object{Name: "svc", Ports: []int{443}})
+	ui := NewLocal(OriginUI, filepath.Join(t.TempDir(), "ui.json"))
+	_ = ui.Put(ctx, Object{Name: "web", Ports: []int{443}})
+	s := newTestStore(t, labels, api, ui)
+	notified := s.Subscribe()
+	allow := func(tg Target) func(Object, bool) (*Object, error) {
+		return func(o Object, _ bool) (*Object, error) {
+			o, err := o.Allow(tg)
+			return &o, err
+		}
+	}
+
+	var ro *ReadOnlyError
+	if _, _, err := s.Edit(ctx, OriginUI, "web", allow(port(80))); !errors.As(err, &ro) || ro.Owner != OriginDocker {
+		t.Fatalf("label-owned web, with a shadowed ui copy: %v", err)
+	}
+
+	after, found, err := s.Edit(ctx, OriginUI, "new", allow(dom("a.com")))
+	if err != nil || !found || after.Origin != OriginUI || !after.Observe || !slices.Equal(after.Domains, []string{"a.com"}) {
+		t.Fatalf("create: %+v %v %v", after, found, err)
+	}
+	select {
+	case <-notified:
+	default:
+		t.Error("no notification after an edit")
+	}
+
+	after, _, err = s.Edit(ctx, OriginUI, "svc", allow(port(8080)))
+	if err != nil || after.Origin != OriginAPI || !slices.Equal(after.Ports, []int{443, 8080}) {
+		t.Fatalf("ui edit of an api object stays api: %+v %v", after, err)
+	}
+	<-notified
+
+	if _, _, err := s.Edit(ctx, OriginUI, "svc", allow(port(8080))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-notified:
+		t.Error("notified after an edit that changed nothing")
+	default:
+	}
+
+	if _, found, err := s.Edit(ctx, OriginUI, "new", func(Object, bool) (*Object, error) { return nil, nil }); err != nil || found {
+		t.Fatalf("delete: %v %v", found, err)
+	}
+
+	s.LockAPI(true)
+	if _, _, err := s.Edit(ctx, OriginUI, "svc", allow(port(22))); !errors.As(err, &ro) || !ro.Locked {
+		t.Fatalf("locked api object: %v", err)
+	}
+	s.Unsubscribe(notified)
+}

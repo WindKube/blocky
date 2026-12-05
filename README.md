@@ -159,7 +159,9 @@ are short-circuited by the connection-tracking map and don't re-emit.
 ## Policy sources
 
 A policy targets one container by name and has the same two fields as the
-labels. It can come from:
+labels, plus `observe` (not available as a label): when true the rules are
+not enforced, and the dashboard shows which flows they would block. It can
+come from:
 
 | Source        | How                                                                 | Editable in the dashboard |
 | ------------- | ------------------------------------------------------------------- | ------------------------- |
@@ -174,6 +176,9 @@ containers:
     allowed-https-domains: [www.google.com]
     allowed-ports: [53, 443]
   - container: scraper   # no rules: observe-only
+  - container: api
+    allowed-https-domains: [api.github.com]
+    observe: true        # rules shown, not enforced
 ```
 
 If two sources define the same container name, the whole policy from the
@@ -187,6 +192,30 @@ dashboard can edit API policies (they stay API policies) unless
 `BLOCKY_LOCK_API_OBJECTS` is on, in which case they are shown as managed by
 infrastructure as code. Updating a dashboard policy through the API moves it
 to the API.
+
+### Allow and block from live traffic
+
+On the Live traffic page each row has a control for its destination: the TLS
+SNI name for HTTPS (and the queried name for DNS), the destination port for
+anything else. IPs have none: rules match names and ports, and a name rule
+covers every IP the name resolves to. The control shows whether the
+container's policy allows it (`allowed`, `blocked`, `would block` in observe
+mode, `no rules`); **+** adds it to the allow-list and **−** removes it, as a
+dashboard edit (`ui`) through the same rules as the Rules page:
+
+- A container with no policy gets a new dashboard policy in observe mode, as
+  does a rule added to an observe-only policy: allowing one destination never
+  starts blocking the others. Switch to enforce on the Rules page.
+- Allowing a name on a policy with a port list also adds 443. Ports can't be
+  added to a DNS+HTTPS (domains-only) policy here, since a port list must name
+  53 and 443 too; removing the last rule of an enforced policy, or something
+  allowed by a broader rule, is refused.
+- Policies from labels, the YAML file, or locked API policies show disabled
+  controls saying where to change them; no shadowed dashboard policy is created.
+- Changing an enforced policy asks for confirmation, since it cuts the
+  container's open HTTPS connections. Each change can be undone from the
+  notice it shows, unless the policy changed again since, and is logged with
+  the admin user and client address.
 
 The YAML file and the dashboard are validated as a whole: an invalid entry
 (bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay

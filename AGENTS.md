@@ -37,6 +37,9 @@
 - `Source.Watch` must return immediately (start a goroutine if needed): the store registers watchers before the first load so no change is missed.
 - Writes only go through `Store.Create/Update/Upsert/Delete(actor, ...)`; who may edit whom is `Store.CanEdit`, so the dashboard and the API share the same rules. An edit is stored in the higher-precedence of actor and owner: dashboard edits of API objects stay `api`, API updates of dashboard objects move them to `api`.
 
+- `Object.Observe` keeps rules unenforced (not a label). Every path that rebuilds an Object from input (rule form checkbox, API `PolicySpec.observe`) must carry it, or an edit silently switches the policy to enforce.
+- Allow/block from live traffic is `Store.Edit` (read-modify-write under the store lock, ReadOnlyError if the policy in effect isn't the actor's to edit, nil result deletes) with `Object.Allow/Block`. `Object.Passes` mirrors `blocky_egress` (legacy DNS+443 vs port-list mode); change it with the datapath.
+
 ## BPF policy maps (`internal/bpf`)
 
 - Rule and port keys are `{gen, ...}`, not `{ifindex, ...}`; `policy_meta[ifindex].gen` selects them. Never update rules in place: write a new gen, flip `policy_meta`, delete the old gen (`policyTable.write`). A failed write leaves the old policy live.
@@ -87,6 +90,11 @@
 - Live rows are out-of-band swaps by the ws extension; `htmx:beforeSwap` never fires for them. Cancel `htmx:wsBeforeMessage` to drop them (pause).
 - WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
 - `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).
+- Observe-mode flows are all emitted as `allow` (`sni-allowed`/`port-allowed`); "would block" is computed from `Object.Passes`, never read from the event.
+- Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match). Pause drops only messages starting with `<tbody`.
+- htmx-driven writes answer 200 with an error toast: htmx doesn't swap 4xx, and Chrome logs a 4xx as a console error, which the e2e `watch` reports.
+- Unavailable controls use `aria-disabled` (a `disabled` button shows no tooltip). Playwright treats `aria-disabled="true"` as disabled, so clicking one needs `Force`.
+- Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
 
 ## Reconciler (`internal/reconciler`)
 
