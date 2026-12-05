@@ -90,6 +90,38 @@ func StartClient(t *testing.T, p Peers, name string, labels map[string]string) *
 	return &Client{Name: name, peers: p, c: c}
 }
 
+// StartNetworkClient starts a client with Docker network mode network
+// (host or none) instead of the bridge: blocky can't attach to it.
+func StartNetworkClient(t *testing.T, name, network string) *Client {
+	t.Helper()
+	c := start(t, testcontainers.ContainerRequest{
+		Image:      "curlimages/curl:8.17.0",
+		Name:       name,
+		Entrypoint: []string{"sleep", "3600"},
+		HostConfigModifier: func(hc *container.HostConfig) {
+			hc.NetworkMode = container.NetworkMode(network)
+		},
+	})
+	return &Client{Name: name, c: c}
+}
+
+// Paused reports whether Docker has the container paused.
+func (c *Client) Paused(t *testing.T) bool {
+	t.Helper()
+	st, err := c.c.State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Paused
+}
+
+// Lookup resolves AllowedHost through the DNS server at server and reports
+// whether an answer came back.
+func (c *Client) Lookup(t *testing.T, server string) bool {
+	t.Helper()
+	return c.run(t, "nslookup", "-timeout=2", "-retry=1", AllowedHost, server)
+}
+
 // HTTPS fetches https://host/ and reports whether it succeeded. With
 // resolve, host is pinned to the target's IP and no DNS query is sent.
 func (c *Client) HTTPS(t *testing.T, host string, resolve bool) bool {
@@ -109,13 +141,17 @@ func (c *Client) HTTP(t *testing.T) bool {
 
 func (c *Client) curl(t *testing.T, args ...string) bool {
 	t.Helper()
-	cmd := append([]string{"curl", "-sS", "-m", "3", "-o", "/dev/null"}, args...)
+	return c.run(t, append([]string{"curl", "-sS", "-m", "3", "-o", "/dev/null"}, args...)...)
+}
+
+func (c *Client) run(t *testing.T, cmd ...string) bool {
+	t.Helper()
 	code, out, err := c.c.Exec(context.Background(), cmd, tcexec.Multiplexed())
 	if err != nil {
 		t.Fatalf("exec %v: %v", cmd, err)
 	}
 	b, _ := io.ReadAll(out)
-	t.Logf("%s: %s → exit %d %s", c.Name, strings.Join(args, " "), code, strings.TrimSpace(string(b)))
+	t.Logf("%s: %s → exit %d %s", c.Name, strings.Join(cmd, " "), code, strings.TrimSpace(string(b)))
 	return code == 0
 }
 

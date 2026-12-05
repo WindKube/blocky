@@ -12,7 +12,9 @@
 package e2e_test
 
 import (
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,13 +80,16 @@ func TestLabelPolicies(t *testing.T) {
 	both := helpers.StartClient(t, p, "blocky-e2e-both", labels("ports", "53,443", "https-domains", allowed))
 	observe := helpers.StartClient(t, p, "blocky-e2e-observe", labels())
 	invalid := helpers.StartClient(t, p, "blocky-e2e-invalid", labels("ports", "http"))
+	wildcard := helpers.StartClient(t, p, "blocky-e2e-wildcard", labels("https-domains", "*.allowed.test"))
 
 	for _, c := range []*helpers.Client{sni, ports, noDNS, both, observe} {
 		d.WaitContainer(t, c.Name, active("docker"))
 	}
-	d.WaitContainer(t, invalid.Name, func(c types.Container, found bool) bool {
-		return found && c.Status == "quarantined:invalid-label"
-	})
+	for _, c := range []*helpers.Client{invalid, wildcard} {
+		d.WaitContainer(t, c.Name, func(c types.Container, found bool) bool {
+			return found && c.Status == "quarantined:invalid-label"
+		})
+	}
 	d.WaitContainer(t, plain.Name, unmanaged)
 
 	t.Run("sni allow-list", func(t *testing.T) {
@@ -94,6 +99,14 @@ func TestLabelPolicies(t *testing.T) {
 		d.WaitFlow(t, "sni-allowed", flow(sni.Name, types.VerdictAllow, types.ReasonSNIAllowed, named(allowed)))
 		d.WaitFlow(t, "sni-blocked", flow(sni.Name, types.VerdictDrop, types.ReasonSNIBlocked, named(blocked)))
 		d.WaitFlow(t, "non-tls", flow(sni.Name, types.VerdictDrop, types.ReasonNonTLSRestricted, port(8080)))
+	})
+
+	t.Run("dns only to the container's resolver", func(t *testing.T) {
+		expect(t, "lookup via resolv.conf server", sni.Lookup(t, p.DNSIP), true)
+		expect(t, "https by name", sni.HTTPS(t, allowed, false), true)
+		expect(t, "lookup via another server", sni.Lookup(t, p.TargetIP), false)
+		d.WaitFlow(t, "dns-blocked", flow(sni.Name, types.VerdictDrop, types.ReasonDNSBlocked,
+			func(ev types.FlowEvent) bool { return ev.DstIP == p.TargetIP && ev.DstPort == 53 }))
 	})
 
 	t.Run("port allow-list", func(t *testing.T) {
@@ -131,6 +144,7 @@ func TestLabelPolicies(t *testing.T) {
 	t.Run("invalid label quarantines", func(t *testing.T) {
 		expect(t, "https", invalid.HTTPS(t, allowed, true), false)
 		expect(t, "http", invalid.HTTP(t), false)
+		expect(t, "wildcard label", wildcard.HTTPS(t, allowed, true), false)
 		d.WaitFlow(t, "quarantined", flow(invalid.Name, types.VerdictDrop, types.ReasonQuarantined,
 			func(types.FlowEvent) bool { return true }))
 	})
@@ -138,6 +152,16 @@ func TestLabelPolicies(t *testing.T) {
 	t.Run("unlabelled container is not touched", func(t *testing.T) {
 		expect(t, "https", plain.HTTPS(t, blocked, false), true)
 		expect(t, "http", plain.HTTP(t), true)
+	})
+
+	t.Run("cross-origin websockets refused", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/tap", "/ws"} {
+			u := "ws" + strings.TrimPrefix(d.URL, "http") + path
+			_, resp, err := websocket.DefaultDialer.Dial(u, http.Header{"Origin": {"http://evil.example"}})
+			if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Errorf("%s with a foreign Origin: %v %v, want 403", path, resp, err)
+			}
+		}
 	})
 
 	t.Run("tap stream", func(t *testing.T) {
@@ -179,4 +203,30 @@ func subscribeTap(t *testing.T, d *helpers.Daemon) <-chan types.FlowEvent {
 		}
 	}()
 	return ch
+}
+
+func TestUnfilterableContainersArePaused(t *testing.T) {
+	hostNet := helpers.StartNetworkClient(t, "blocky-e2e-hostnet", "host")
+	noNet := helpers.StartNetworkClient(t, "blocky-e2e-nonet", "none")
+	d := helpers.StartDaemon(t, helpers.Options{})
+
+	for _, c := range []*helpers.Client{hostNet, noNet} {
+		wantStatus(t, d, http.MethodPut, "/api/v1/policies/"+c.Name, `{"allowed_ports":[443]}`, http.StatusCreated)
+	}
+	d.WaitContainer(t, hostNet.Name, func(c types.Container, found bool) bool {
+		return found && c.Status == "paused:veth-not-found"
+	})
+	if !hostNet.Paused(t) {
+		t.Fatal("host-network container with a policy is running unfiltered")
+	}
+	d.WaitContainer(t, noNet.Name, func(c types.Container, found bool) bool {
+		return found && c.Status == "skipped:no-network"
+	})
+	if noNet.Paused(t) {
+		t.Error("container without a network was paused")
+	}
+
+	wantStatus(t, d, http.MethodDelete, "/api/v1/policies/"+hostNet.Name, "", http.StatusNoContent)
+	helpers.Eventually(t, 20*time.Second, func() bool { return !hostNet.Paused(t) },
+		func() string { return "not unpaused after its policy was deleted" })
 }
