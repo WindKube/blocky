@@ -207,12 +207,15 @@ func TestNewStoreRejectsDuplicateOrigins(t *testing.T) {
 }
 
 func TestObjectPolicy(t *testing.T) {
-	p, err := Object{Name: "web", Domains: []string{"WWW.Google.com", "*.github.com"}, Ports: []int{443, 53, 443}}.Policy(16)
+	p, err := Object{Name: "web", Domains: []string{"WWW.Google.com"}, Ports: []int{443, 53, 443}}.Policy(16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Exact) != 1 || p.Exact[0] != "www.google.com" || len(p.Suffix) != 1 || len(p.Ports) != 2 || p.Observe {
+	if len(p.Exact) != 1 || p.Exact[0] != "www.google.com" || len(p.Ports) != 2 || p.Observe {
 		t.Errorf("Policy() = %+v", p)
+	}
+	if _, err := (Object{Name: "web", Domains: []string{"*.github.com"}}).Policy(16); !errors.Is(err, ErrWildcard) {
+		t.Errorf("wildcard Policy() error = %v, want ErrWildcard", err)
 	}
 	p, err = Object{Name: "web"}.Policy(16)
 	if err != nil || !p.Observe {
@@ -246,12 +249,17 @@ func TestStoreRejectsInvalidNonDockerSourceWholesale(t *testing.T) {
 	}
 }
 
-func TestStoreDockerLabelsKeepWildcards(t *testing.T) {
+func TestStoreDockerLabelWildcardIsInvalid(t *testing.T) {
 	labels := NewDockerLabels()
 	labels.Set([]docker.Container{labelled("c1", "web", map[string]string{"blocky.allowed-https-domains": "*.example.com"})})
+	file := &staticSource{origin: OriginFile, objs: []Object{{Name: "web", Ports: []int{443}}}}
 	s := newTestStore(t, labels)
-	if o, ok := s.Resolve("web"); !ok || o.Error != "" {
-		t.Errorf("label wildcard = %+v, %v; want accepted as before", o, ok)
+	if o, ok := s.Resolve("web"); !ok || o.Error == "" {
+		t.Errorf("label wildcard = %+v, %v; want kept with Error set", o, ok)
+	}
+	s = newTestStore(t, labels, file)
+	if o, _ := s.Resolve("web"); o.Origin != OriginFile {
+		t.Errorf("label wildcard should fall back to the file policy, got %+v", o)
 	}
 }
 

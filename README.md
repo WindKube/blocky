@@ -119,7 +119,7 @@ rule labels compose independently on top of `enabled`.
 | Label                            | Description                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `blocky.enabled`                 | Required opt-in. Accepts `true`, `1`, `yes`, `on` (case-insensitive). Anything else means the container is not managed.      |
-| `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 exact + 16 suffix entries, each ≤ 31 bytes.               |
+| `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 entries, each ≤ 31 bytes. No `*.` wildcards (see below). |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
 
 ### Policy modes
@@ -149,9 +149,11 @@ For any container under one of the policy modes above, the tap emits one
 event per **new** outbound flow. Subsequent packets of an established flow
 are short-circuited by the connection-tracking map and don't re-emit.
 
-> Wildcard suffix matching (`*.example.com`) is parsed and stored correctly
-> but the kernel-side matcher is currently a no-op pending a hash-based
-> rewrite — see [Roadmap](#roadmap). Exact match works.
+> Wildcard entries (`*.example.com`) are rejected in every source, Docker
+> labels included: the kernel-side suffix matcher is a no-op pending a
+> hash-based rewrite (see [Roadmap](#roadmap)). A label with one is invalid
+> (the error is shown on the Rules page and in the API), so the container
+> falls back to a valid policy from another source or is quarantined.
 
 ## Policy sources
 
@@ -186,8 +188,7 @@ infrastructure as code. Updating a dashboard policy through the API moves it
 to the API.
 
 The YAML file and the dashboard are validated as a whole: an invalid entry
-(bad hostname or port, duplicate name, or a `*.` wildcard, which the kernel
-matcher doesn't enforce yet) rejects the edit and the previous policies stay
+(bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay
 in force. An invalid file at startup stops the daemon.
 
 A policy change is swapped into the kernel atomically: every packet sees either

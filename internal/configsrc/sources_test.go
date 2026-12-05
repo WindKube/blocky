@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,18 +16,22 @@ func TestFromLabels(t *testing.T) {
 		t.Error("container without blocky.enabled produced an object")
 	}
 	o, ok := FromLabels(labelled("0123456789abcdef", "web", map[string]string{
-		"blocky.allowed-https-domains": " a.com, ,*.b.com ",
+		"blocky.allowed-https-domains": " a.com, ,b.com ",
 		"blocky.allowed-ports":         "53,443",
 	}))
 	if !ok || o.Name != "web" || o.Origin != OriginDocker || o.Ref != "0123456789ab" {
 		t.Fatalf("FromLabels = %+v, %v", o, ok)
 	}
-	if len(o.Domains) != 2 || o.Domains[1] != "*.b.com" || len(o.Ports) != 2 || o.Error != "" {
+	if len(o.Domains) != 2 || o.Domains[1] != "b.com" || len(o.Ports) != 2 || o.Error != "" {
 		t.Errorf("FromLabels = %+v", o)
 	}
 	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-ports": "http"}))
 	if o.Error == "" {
 		t.Error("invalid ports label should set Error")
+	}
+	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-https-domains": "a.com,*.b.com"}))
+	if !strings.Contains(o.Error, "wildcard") {
+		t.Errorf("wildcard label: Error = %q", o.Error)
 	}
 }
 

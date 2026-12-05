@@ -316,17 +316,10 @@ func (s *Store) prepare(actor Origin, o Object) (Object, error) {
 	return o, nil
 }
 
-// check validates an object against what the datapath can enforce. Docker
-// labels keep their historical behaviour and still accept wildcard entries.
+// check validates an object against what the datapath can enforce.
 func (s *Store) check(o Object) error {
-	p, err := o.Policy(s.maxRules)
-	if err != nil {
-		return err
-	}
-	if len(p.Suffix) > 0 && o.Origin != OriginDocker {
-		return errors.New("wildcard entries (*.example.com) are not enforced by the datapath yet; list exact names")
-	}
-	return nil
+	_, err := o.Policy(s.maxRules)
+	return err
 }
 
 func (s *Store) writer(origin Origin) (Writer, error) {

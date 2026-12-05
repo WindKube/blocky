@@ -104,10 +104,13 @@ func FromLabels(c docker.Container) (Object, bool) {
 	for _, d := range strings.Split(c.Labels[policy.LabelKeyDomains], ",") {
 		if d = strings.TrimSpace(d); d != "" {
 			o.Domains = append(o.Domains, d)
+			if strings.Contains(d, "*") {
+				o.Error = policy.LabelKeyDomains + ": " + ErrWildcard.Error()
+			}
 		}
 	}
 	ports, err := policy.ParsePorts(c.Labels[policy.LabelKeyPorts])
-	if err != nil {
+	if err != nil && o.Error == "" {
 		o.Error = policy.LabelKeyPorts + ": " + err.Error()
 	}
 	for _, p := range ports {
