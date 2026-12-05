@@ -688,11 +688,17 @@ static __always_inline int match_policy(const struct policy_meta_t *m,
 
 /* Insert a verdict into the connection-tracking map. Wrapped to keep the call
  * sites readable. */
-static __always_inline void ct_put(const struct ct_key_t *ck, __u8 verdict)
+static __always_inline void ct_put_flags(const struct ct_key_t *ck, __u8 verdict,
+                                         __u64 flags)
 {
     struct ct_val_t v = { .verdict = verdict,
                           .last_seen_ns = bpf_ktime_get_ns() };
-    bpf_map_update_elem(&ct, ck, &v, BPF_ANY);
+    bpf_map_update_elem(&ct, ck, &v, flags);
+}
+
+static __always_inline void ct_put(const struct ct_key_t *ck, __u8 verdict)
+{
+    ct_put_flags(ck, verdict, BPF_ANY);
 }
 
 SEC("tc")
@@ -760,6 +766,7 @@ int blocky_egress(struct __sk_buff *skb)
     __u8  proto = ip->protocol;
     __u16 sport = 0, dport = 0;
     __u32 tcp_hlen = 0;
+    int tcp_syn = 0;   /* SYN without ACK: a new connection */
 
     if (proto == IPPROTO_TCP) {
         if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
@@ -768,6 +775,7 @@ int blocky_egress(struct __sk_buff *skb)
         dport = bpf_ntohs(tcp->dest);
         tcp_hlen = (__u32)tcp->doff * 4;
         if (tcp_hlen < 20 || tcp_hlen > 60) return TC_ACT_OK;
+        tcp_syn = tcp->syn && !tcp->ack;
     } else if (proto == IPPROTO_UDP) {
         if (l4 + sizeof(struct udphdr) > data_end) return TC_ACT_OK;
         struct udphdr *u = l4;
@@ -777,13 +785,15 @@ int blocky_egress(struct __sk_buff *skb)
 
     /* ct lookup short-circuits established flows without re-emitting. We skip
      * the cache for UDP/53 so every DNS query surfaces its QNAME — different
-     * queries often reuse the same 5-tuple. */
+     * queries often reuse the same 5-tuple. A SYN is always judged: it starts
+     * a new connection, which must not inherit the verdict of an earlier one
+     * on the same 5-tuple, nor an inbound entry planted by blocky_response. */
     int is_dns_query = (proto == IPPROTO_UDP && dport == 53);
     struct ct_key_t ck = {
         .ifindex = ifindex, .gen = m->gen, .sip = sip, .dip = dip,
         .sport = sport, .dport = dport, .proto = proto,
     };
-    if (!is_dns_query) {
+    if (!is_dns_query && !tcp_syn) {
         struct ct_val_t *cv = bpf_map_lookup_elem(&ct, &ck);
         if (cv) {
             if (cv->verdict == VERDICT_ALLOW) return TC_ACT_OK;
@@ -867,9 +877,12 @@ int blocky_egress(struct __sk_buff *skb)
                       ((m->n_exact + m->n_suffix) > 0 || m->observe));
     if (sni_active) {
         __u32 payload_off = sizeof(struct ethhdr) + ip_hlen + tcp_hlen;
-        /* SYN/ACK/FIN with no TLS payload: pass without ct so the next
-         * (ClientHello) packet runs the full pipeline. */
+        /* SYN/ACK/FIN with no TLS payload: pass, marking the flow pending
+         * so the next (ClientHello) packet runs the full pipeline. The entry
+         * also stops blocky_response from taking a flow the container opened
+         * (e.g. a simultaneous-open SYN back through NAT) for an inbound one. */
         if (skb->len < payload_off + 5u) {
+            ct_put_flags(&ck, VERDICT_PENDING, tcp_syn ? BPF_ANY : BPF_NOEXIST);
             return TC_ACT_OK;
         }
         char sni_buf[NAME_BUF_LEN] = {0};
@@ -914,9 +927,9 @@ int blocky_egress(struct __sk_buff *skb)
 }
 
 /* blocky_response runs on the inverse TCX direction of the same veth — packets
- * heading TO the container. Its only job is to spot UDP/53 responses, extract
- * A-record {ip ↦ qname} pairs, and emit them so userspace can populate the
- * per-container IP→domain cache. It never drops or rewrites; always TC_ACT_OK. */
+ * heading TO the container. It records inbound flows in ct so their replies
+ * pass, and extracts A-record {ip ↦ qname} pairs from UDP/53 responses for
+ * the userspace IP→domain cache. It never drops or rewrites; always TC_ACT_OK. */
 SEC("tc")
 int blocky_response(struct __sk_buff *skb)
 {
@@ -941,12 +954,41 @@ int blocky_response(struct __sk_buff *skb)
     __u32 ip_hlen = (__u32)ip->ihl * 4;
     void *l4 = l3 + ip_hlen;
     if (l4 > data_end) return TC_ACT_OK;
+
+    /* A flow opened from outside (a client of a server in the container) is
+     * allowed: record its reverse as ALLOW so the container's replies hit ct
+     * in blocky_egress. NOEXIST: never override a verdict made there. */
+    if (ip->protocol == IPPROTO_TCP) {
+        if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
+        struct tcphdr *tcp = l4;
+        if (tcp->syn && !tcp->ack) {
+            struct ct_key_t rk = {
+                .ifindex = ifindex, .gen = m->gen,
+                .sip = ip->daddr, .dip = ip->saddr,
+                .sport = bpf_ntohs(tcp->dest), .dport = bpf_ntohs(tcp->source),
+                .proto = IPPROTO_TCP,
+            };
+            ct_put_flags(&rk, VERDICT_ALLOW, BPF_NOEXIST);
+        }
+        return TC_ACT_OK;
+    }
     if (ip->protocol != IPPROTO_UDP) return TC_ACT_OK;
 
     if (l4 + sizeof(struct udphdr) > data_end) return TC_ACT_OK;
     struct udphdr *u = l4;
     __u16 sport = bpf_ntohs(u->source);
-    if (sport != 53) return TC_ACT_OK;   /* not a DNS response */
+    if (sport != 53) {
+        struct ct_key_t rk = {
+            .ifindex = ifindex, .gen = m->gen,
+            .sip = ip->daddr, .dip = ip->saddr,
+            .sport = bpf_ntohs(u->dest), .dport = sport,
+            .proto = IPPROTO_UDP,
+        };
+        if (!bpf_map_lookup_elem(&ct, &rk)) {
+            ct_put_flags(&rk, VERDICT_ALLOW, BPF_NOEXIST);
+        }
+        return TC_ACT_OK;
+    }
 
     __u32 payload_off = (__u32)sizeof(struct ethhdr) + ip_hlen +
                        (__u32)sizeof(struct udphdr);

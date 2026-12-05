@@ -212,6 +212,10 @@ blocky unpauses it once the policy is removed, also across daemon restarts
 (it remembers which containers it paused in `$BLOCKY_DATA_DIR`). `--network none` containers are
 left alone (`skipped:no-network`).
 
+A policy restricts the connections a container opens. Connections opened *to*
+it (a published port, another container calling it) are not filtered, and
+neither are the container's replies on them.
+
 Blocky attaches from Docker events, so a container's first packets after
 `start` leave before the filter is in place. If the Docker event stream breaks
 (a Docker restart), blocky lists the running containers again on reconnect and
