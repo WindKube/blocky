@@ -87,3 +87,4 @@
 ## Reconciler (`internal/reconciler`)
 
 - `Run` subscribes to Docker events before `List`, then runs `seed` again after every reconnect: `seed` is a full resync (replaces `running`, detaches records whose container is gone), not a one-off. Events missed while the stream was down are never replayed.
+- A dockerd restart without `live-restore` restarts containers under the **same ID** with a new PID and veth. `reconcile`'s unchanged-policy short-circuit therefore also compares `types.Container.PID` (`json:"-"`); without it the new veth is never attached.

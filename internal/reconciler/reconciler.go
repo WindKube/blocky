@@ -269,7 +269,9 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
 	}
-	if cur, ok := r.Get(c.ID); ok && cur.Status == status && cur.Origin == origin &&
+	// A container restarted under the same ID (dockerd restart without
+	// live-restore) has a new PID and veth: never short-circuit it.
+	if cur, ok := r.Get(c.ID); ok && cur.PID == c.PID && cur.Status == status && cur.Origin == origin &&
 		reflect.DeepEqual(cur.Policy, pol) {
 		return
 	}
@@ -313,6 +315,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		Origin:    origin,
 		Ifindex:   ifindex,
 		Status:    status,
+		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}
@@ -435,6 +438,7 @@ func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p
 		Origin:    origin,
 		Ifindex:   ifindex,
 		Status:    status,
+		PID:       c.PID,
 		CreatedAt: c.Created,
 		UpdatedAt: time.Now(),
 	}

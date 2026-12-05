@@ -206,7 +206,9 @@ func (f *listingDocker) List(context.Context) ([]docker.Container, error) {
 // Run subscribes before listing, and after the event stream breaks lists
 // again and forgets containers that went away in the gap.
 func TestRunResyncsAfterEventStreamBreaks(t *testing.T) {
+	old := reconnectDelay
 	reconnectDelay = 0
+	t.Cleanup(func() { reconnectDelay = old })
 	h := newHarness(t, t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	fd := &listingDocker{cancel: cancel,
@@ -221,5 +223,26 @@ func TestRunResyncsAfterEventStreamBreaks(t *testing.T) {
 	}
 	if rec, ok := h.r.Get("c1"); ok {
 		t.Fatalf("gone container still recorded: %+v", rec)
+	}
+}
+
+// A container restarted under the same ID (dockerd restart without
+// live-restore) has a new PID and veth, so it is reconciled again even
+// though its policy did not change.
+func TestRestartedContainerIsReconciledAgain(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	c := hostNet("running", withPolicy)
+	c.NetworkMode = "none"
+	h.run(t, c)
+	h.r.byID["c1"].Status = "active" // as if attached
+
+	h.run(t, c)
+	if rec, _ := h.r.Get("c1"); rec.Status != "active" {
+		t.Fatalf("same PID: status = %q, want the short-circuit to keep active", rec.Status)
+	}
+	c.PID++
+	h.run(t, c)
+	if rec, _ := h.r.Get("c1"); rec.Status != "skipped:no-network" || rec.PID != c.PID {
+		t.Fatalf("new PID: record = %+v, want reconciled again", rec)
 	}
 }
