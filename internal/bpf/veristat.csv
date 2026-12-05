@@ -1,0 +1,3 @@
+file_name,prog_name,verdict,total_insns,total_states
+blockybpf_x86_bpfel.o,blocky_egress,success,191158,4578
+blockybpf_x86_bpfel.o,blocky_response,success,2231,105
