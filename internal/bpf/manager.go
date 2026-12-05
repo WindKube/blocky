@@ -54,6 +54,9 @@ func New(log zerolog.Logger, opts Options) (*Manager, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock rlimit: %w", err)
 	}
+	if err := checkKernel(); err != nil {
+		return nil, err
+	}
 	spec, err := loadBlockyBPF()
 	if err != nil {
 		return nil, fmt.Errorf("load BPF spec: %w", err)
