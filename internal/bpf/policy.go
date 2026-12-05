@@ -1,11 +1,14 @@
 package bpf
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 
+	"blocky/internal/netns"
 	"blocky/internal/policy"
 	"blocky/internal/types"
 	"github.com/cilium/ebpf"
@@ -27,10 +30,11 @@ type policyMap interface {
 // generation records what was written under one gen, so it can be deleted
 // without iterating the maps.
 type generation struct {
-	gen    uint32
-	exact  int
-	suffix int
-	ports  []uint16
+	gen       uint32
+	exact     int
+	suffix    int
+	ports     []uint16
+	resolvers []uint32
 }
 
 // policyTable writes per-interface policies so the BPF program never sees a
@@ -39,17 +43,17 @@ type generation struct {
 // Gens come from one counter and are never reused, so ct entries cached under
 // an old policy (or an earlier container on a recycled ifindex) miss.
 type policyTable struct {
-	log                        zerolog.Logger
-	meta, exact, suffix, ports policyMap
+	log                                   zerolog.Logger
+	meta, exact, suffix, ports, resolvers policyMap
 
 	mu      sync.Mutex
 	lastGen uint32
 	live    map[uint32]generation // ifindex -> gen policy_meta points at
 }
 
-func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports policyMap) *policyTable {
+func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers policyMap) *policyTable {
 	return &policyTable{
-		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports,
+		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports, resolvers: resolvers,
 		live: map[uint32]generation{},
 	}
 }
@@ -67,12 +71,25 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	if len(p.Ports) > policy.MaxPorts {
 		return fmt.Errorf("too many ports: %d (max %d)", len(p.Ports), policy.MaxPorts)
 	}
+	if len(p.Resolvers) > netns.MaxResolvers {
+		return fmt.Errorf("too many resolvers: %d (max %d)", len(p.Resolvers), netns.MaxResolvers)
+	}
+	var resolvers []uint32
+	for _, s := range p.Resolvers {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.Is4() {
+			return fmt.Errorf("resolver %q: not an IPv4 address", s)
+		}
+		b := a.As4()
+		// Network byte order, as the program reads iphdr->daddr.
+		resolvers = append(resolvers, binary.LittleEndian.Uint32(b[:]))
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	t.lastGen++
-	next := generation{gen: t.lastGen, ports: slices.Clone(p.Ports)}
+	next := generation{gen: t.lastGen, ports: slices.Clone(p.Ports), resolvers: resolvers}
 	if err := t.writeGen(&next, p); err != nil {
 		return errors.Join(err, t.deleteGen(next))
 	}
@@ -128,6 +145,13 @@ func (t *policyTable) writeGen(next *generation, p types.Policy) error {
 			return fmt.Errorf("policy_ports[%d]: %w", port, err)
 		}
 	}
+	for _, ip := range next.resolvers {
+		k := blockyBPFResolverKeyT{Gen: next.gen, Ip: ip}
+		v := uint8(1)
+		if err := t.resolvers.Update(&k, &v, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("policy_resolvers: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -146,6 +170,9 @@ func (t *policyTable) deleteGen(g generation) error {
 	}
 	for _, port := range g.ports {
 		del(t.ports, &blockyBPFPortKeyT{Gen: g.gen, Port: port}, fmt.Sprintf("policy_ports[%d]", port))
+	}
+	for _, ip := range g.resolvers {
+		del(t.resolvers, &blockyBPFResolverKeyT{Gen: g.gen, Ip: ip}, "policy_resolvers")
 	}
 	return errors.Join(errs...)
 }

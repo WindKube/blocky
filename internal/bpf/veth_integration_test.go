@@ -20,6 +20,7 @@ import (
 
 const (
 	hostIP  = "10.200.0.1"
+	otherIP = "10.200.0.3" // second host address, not a resolver
 	nsIP    = "10.200.0.2"
 	hostIP6 = "fd00:200::1"
 	nsIP6   = "fd00:200::2"
@@ -43,6 +44,7 @@ func vethNetns(t *testing.T) (ns string, host *net.Interface) {
 	run(t, "ip", "link", "add", hostIf, "type", "veth", "peer", "name", nsIf, "netns", ns)
 	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", hostIf).Run() })
 	run(t, "ip", "addr", "add", hostIP+"/24", "dev", hostIf)
+	run(t, "ip", "addr", "add", otherIP+"/24", "dev", hostIf)
 	run(t, "ip", "addr", "add", hostIP6+"/64", "dev", hostIf, "nodad")
 	run(t, "ip", "link", "set", hostIf, "up")
 	run(t, "ip", "netns", "exec", ns, "ip", "addr", "add", nsIP+"/24", "dev", nsIf)
@@ -102,6 +104,8 @@ func TestPolicySwapOnVeth(t *testing.T) {
 		listen(t, ip, 8080)
 		listen(t, ip, 9090)
 	}
+	listen(t, hostIP, 53)
+	listen(t, otherIP, 53)
 
 	check := func(step string, want map[int]bool) {
 		t.Helper()
@@ -138,6 +142,20 @@ func TestPolicySwapOnVeth(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("gen 2 (9090)", map[int]bool{8080: false, 9090: true})
+
+	// No port list: DNS is exempt only towards the container's resolvers.
+	if err := m.Attach(host.Index, types.Policy{Exact: []string{"example.com"}, Resolvers: []string{hostIP}}); err != nil {
+		t.Fatal(err)
+	}
+	if !connects(ns, hostIP, 53) {
+		t.Errorf("legacy: tcp/53 to the resolver dropped")
+	}
+	if connects(ns, otherIP, 53) {
+		t.Errorf("legacy: tcp/53 to a non-resolver connected")
+	}
+	waitEvent(t, m, "dns-blocked", func(ev types.FlowEvent) bool {
+		return ev.DstIP == otherIP && ev.DstPort == 53 && ev.Reason == types.ReasonDNSBlocked
+	})
 
 	if err := m.Attach(host.Index, types.Policy{Observe: true}); err != nil {
 		t.Fatal(err)

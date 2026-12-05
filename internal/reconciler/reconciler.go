@@ -44,6 +44,9 @@ type Reconciler struct {
 	paused  map[string]bool // containers blocky paused because it cannot filter them
 	// statePath persists paused across restarts; empty disables persistence.
 	statePath string
+	// resolvers are read once per container, so a compromised container
+	// cannot add a server by rewriting its resolv.conf later.
+	resolvers map[string][]string
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -67,6 +70,7 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		changes:   store.Subscribe(),
 		running:   map[string]docker.Container{},
 		paused:    map[string]bool{},
+		resolvers: map[string][]string{},
 		byID:      map[string]*types.Container{},
 		byIfindex: map[int]string{},
 	}
@@ -184,6 +188,7 @@ func (r *Reconciler) handleEvent(ctx context.Context, e docker.Event) {
 		r.reconcile(ctx, c)
 	case "die", "destroy":
 		delete(r.running, e.ID)
+		delete(r.resolvers, e.ID)
 		if r.paused[e.ID] {
 			delete(r.paused, e.ID)
 			r.saveState()
@@ -230,6 +235,9 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		r.log.Warn().Err(err).Str("container", c.ID).Str("origin", origin).
 			Msg("invalid policy; quarantining")
 		pol = types.Policy{}
+	}
+	if status == "active" {
+		pol.Resolvers = r.containerResolvers(c)
 	}
 	if cur, ok := r.Get(c.ID); ok && cur.Status == status && cur.Origin == origin &&
 		reflect.DeepEqual(cur.Policy, pol) {
@@ -289,6 +297,25 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	r.log.Info().Str("container", c.ID).Str("name", c.Name).Int("ifindex", ifindex).
 		Str("origin", origin).Str("status", status).Strs("exact", pol.Exact).
 		Strs("suffix", pol.Suffix).Uints16("ports", pol.Ports).Msg("attached")
+}
+
+// containerResolvers returns the DNS servers c may query. A read failure
+// leaves the list empty (DNS denied) and is retried on the next reconcile.
+func (r *Reconciler) containerResolvers(c docker.Container) []string {
+	if rs, ok := r.resolvers[c.ID]; ok {
+		return rs
+	}
+	addrs, err := netns.Resolvers(c.PID)
+	if err != nil {
+		r.log.Warn().Err(err).Str("container", c.ID).Msg("reading resolv.conf failed; DNS denied")
+		return nil
+	}
+	rs := []string{}
+	for _, a := range addrs {
+		rs = append(rs, a.String())
+	}
+	r.resolvers[c.ID] = rs
+	return rs
 }
 
 // failClosed pauses a container that has a policy but cannot be filtered
