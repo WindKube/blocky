@@ -1,0 +1,19 @@
+# AGENTS.md
+
+## Build and generated code
+
+- `*_templ.go` files are committed. The templ CLI is pinned as a `tool` in go.mod (`go tool templ`), so a Dependabot bump of `github.com/a-h/templ` needs `task gen:templ` in the same PR; stale output stops compiling (e.g. `undefined: templ.JoinURLErrs`). CI job `generated code` catches this.
+- Dependabot patch/minor PRs auto-merge without waiting for CI (owner decision). Breakage from a bump shows up on the next CI run on main.
+- bpf2go output (`internal/bpf/blockybpf_*_bpfel.{go,o}`) is gitignored: run `go generate ./...` before `go build`, `go vet` or golangci-lint, or `internal/bpf` fails to type-check.
+- `blocky.c` needs clang >= 18. Debian bookworm's clang-14 fails (the Dockerfile pulls clang-18 from apt.llvm.org); Ubuntu 24.04's default apt `clang` is 18 and works.
+- `internal/web/static/tailwind.css` is committed but built with the `latest` tailwind release, so it is not reproducible and CI does not drift-check it.
+
+## Tests
+
+- Unit tests: `go test -race ./cmd/... ./internal/...`. Plain `go test ./...` also runs `./e2e`, which needs docker, a built binary and sudo.
+- Build tags: `integration` (BPF tests, root + kernel), `chromedp_e2e` (dashboard browser tests).
+
+## CI
+
+- Runners are Blacksmith (`blacksmith-*` labels); add new labels to `.github/actionlint.yaml`, or the actionlint job fails.
+- Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
