@@ -104,16 +104,27 @@ func (s *Store) Subscribe() <-chan struct{} {
 	return ch
 }
 
-// Resolve returns the effective object for a container name.
+// Resolve returns the effective object for a container name: the valid
+// object from the highest-precedence source. An invalid object (only Docker
+// labels can hold one) never hides a valid lower-precedence one; it is
+// returned only when no source has a valid definition.
 func (s *Store) Resolve(name string) (Object, bool) {
+	var fallback Object
+	found := false
 	for _, src := range s.sources {
 		for _, o := range s.objects(src.Origin()) {
-			if o.Name == name {
+			if o.Name != name {
+				continue
+			}
+			if o.Error == "" {
 				return o, true
+			}
+			if !found {
+				fallback, found = o, true
 			}
 		}
 	}
-	return Object{}, false
+	return fallback, found
 }
 
 // Entries returns every object of every source, sorted by name and then by
@@ -124,11 +135,14 @@ func (s *Store) Entries() []Entry {
 	for _, src := range s.sources {
 		_, writable := src.(Writer)
 		for _, o := range s.objects(src.Origin()) {
+			w, ok := winner[o.Name]
+			if !ok {
+				eff, _ := s.Resolve(o.Name)
+				w, winner[o.Name] = eff.Origin, eff.Origin
+			}
 			e := Entry{Object: o, Writable: writable}
-			if w, ok := winner[o.Name]; ok {
+			if w != o.Origin {
 				e.ShadowedBy = w
-			} else {
-				winner[o.Name] = src.Origin()
 			}
 			out = append(out, e)
 		}

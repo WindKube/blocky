@@ -163,7 +163,9 @@ containers:
 
 If two sources define the same container name, the whole policy from the
 highest one wins: **Docker labels › YAML file › dashboard**. Fields are never
-merged; the losing policies are shown as shadowed on the Rules page. The
+merged; the losing policies are shown as shadowed on the Rules page. An
+invalid label policy never hides a valid one from the file or dashboard: the
+next valid source applies instead. The
 dashboard refuses to create a policy for a name another source already
 defines, and can only edit or delete the policies it created.
 

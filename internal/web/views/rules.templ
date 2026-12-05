@@ -79,7 +79,9 @@ templ ruleGroup(e configsrc.Entry, status map[string]string) {
 				<span class="cont__name">{ e.Name }</span>
 				<span>
 					<span class="badge is-muted">{ originLabel(e.Origin) }</span>
-					if !e.Active() {
+					if !e.Active() && e.Error != "" {
+						<span class="badge is-block">invalid · { originLabel(e.ShadowedBy) } policy applies</span>
+					} else if !e.Active() {
 						<span class="badge is-muted">shadowed by { originLabel(e.ShadowedBy) }</span>
 					} else if s, ok := status[e.Name]; ok {
 						<span class={ "badge", statusBadge(s) }>{ s }</span>

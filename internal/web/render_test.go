@@ -124,6 +124,8 @@ func TestRenderPages(t *testing.T) {
 						{Object: configsrc.Object{Name: "api-gateway", Ports: []int{443}, Origin: configsrc.OriginUI},
 							ShadowedBy: configsrc.OriginDocker, Writable: true},
 						{Object: configsrc.Object{Name: "worker", Origin: configsrc.OriginFile, Ref: "/etc/blocky.yaml"}},
+						{Object: configsrc.Object{Name: "worker", Origin: configsrc.OriginDocker, Error: "bad port"},
+							ShadowedBy: configsrc.OriginFile},
 					},
 					Status:   map[string]string{"api-gateway": "active"},
 					Writable: true,
@@ -131,7 +133,8 @@ func TestRenderPages(t *testing.T) {
 			},
 			mustContain: []string{"Rules", "api-gateway", "api.stripe.com", "*.amazonaws.com",
 				"New policy", "docker labels", "shadowed by docker labels", `action="/rules/api-gateway/delete"`,
-				"defined in /etc/blocky.yaml", "observe-only", "no running container"},
+				"defined in /etc/blocky.yaml", "observe-only", "no running container",
+				"invalid · config file policy applies"},
 		},
 		{
 			name: "Settings",

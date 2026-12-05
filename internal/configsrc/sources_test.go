@@ -63,9 +63,11 @@ func TestFileLoad(t *testing.T) {
 	if _, err := f.Load(ctx); err == nil {
 		t.Error("missing file should be an error")
 	}
-	write("")
-	if objs, err := f.Load(ctx); err != nil || len(objs) != 0 {
-		t.Errorf("empty file: %v, %v", objs, err)
+	for _, empty := range []string{"", "\n  \n", "# no policies yet\n", "---\n# comment\n"} {
+		write(empty)
+		if objs, err := f.Load(ctx); err != nil || len(objs) != 0 {
+			t.Errorf("empty file %q: %v, %v", empty, objs, err)
+		}
 	}
 	write(`containers:
   - container: web
@@ -172,5 +174,16 @@ func TestLocalPersistence(t *testing.T) {
 	}
 	if objs, _ := l.Load(ctx); len(objs) != 1 || objs[0].Name != "db" {
 		t.Errorf("after delete = %+v", objs)
+	}
+}
+
+func TestStoreStartsWithCommentOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	if err := os.WriteFile(path, []byte("# policies go here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestStore(t, NewFile(path, time.Hour))
+	if len(s.Entries()) != 0 {
+		t.Errorf("entries = %+v, want none", s.Entries())
 	}
 }

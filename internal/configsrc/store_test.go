@@ -254,3 +254,39 @@ func TestStoreDockerLabelsKeepWildcards(t *testing.T) {
 		t.Errorf("label wildcard = %+v, %v; want accepted as before", o, ok)
 	}
 }
+
+func TestStoreInvalidLabelFallsBackToValidLowerSource(t *testing.T) {
+	labels := NewDockerLabels()
+	labels.Set([]docker.Container{
+		labelled("c1", "web", map[string]string{"blocky.allowed-ports": "44x3"}),
+		labelled("c2", "lonely", map[string]string{"blocky.allowed-ports": "44x3"}),
+	})
+	file := &staticSource{origin: OriginFile, objs: []Object{{Name: "web", Ports: []int{443}}}}
+	s := newTestStore(t, labels, file)
+
+	o, ok := s.Resolve("web")
+	if !ok || o.Origin != OriginFile || o.Error != "" {
+		t.Fatalf("Resolve(web) = %+v, %v; want the valid file policy", o, ok)
+	}
+	if p, err := o.Policy(16); err != nil || len(p.Ports) != 1 {
+		t.Errorf("effective policy = %+v, %v", p, err)
+	}
+	for _, e := range s.Entries() {
+		if e.Name != "web" {
+			continue
+		}
+		switch e.Origin {
+		case OriginDocker:
+			if e.Active() || e.ShadowedBy != OriginFile || e.Error == "" {
+				t.Errorf("invalid label entry = %+v; want inactive, overridden by file", e)
+			}
+		case OriginFile:
+			if !e.Active() {
+				t.Errorf("file entry = %+v; want active", e)
+			}
+		}
+	}
+	if o, ok := s.Resolve("lonely"); !ok || o.Origin != OriginDocker || o.Error == "" {
+		t.Errorf("Resolve(lonely) = %+v, %v; want the invalid label when nothing else exists", o, ok)
+	}
+}
