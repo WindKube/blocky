@@ -9,16 +9,17 @@ import (
 )
 
 // Target is a destination a policy can name: a TLS SNI name (on tcp/443), a
-// destination port, or a flow to an IPv4 address and port. Allowing an IP
-// target adds the address as a /32 CIDR rule, for every port; Port only
-// tells whether the flow passes by its port anyway.
+// destination port, or a flow to an IPv4 address, port and protocol.
+// Allowing an IP target adds the address as a /32 CIDR rule, for every port;
+// Port and Proto only tell whether the flow passes by its port anyway.
 type Target struct {
 	Domain string
 	Port   int
 	IP     netip.Addr
+	Proto  string // tcp or udp, IP targets only
 }
 
-// ParseTarget reads "domain:NAME", "port:N" or "ip:A.B.C.D:N".
+// ParseTarget reads "domain:NAME", "port:N" or "ip:A.B.C.D:N/PROTO".
 func ParseTarget(s string) (Target, error) {
 	kind, v, _ := strings.Cut(s, ":")
 	switch kind {
@@ -31,11 +32,13 @@ func ParseTarget(s string) (Target, error) {
 			return Target{Port: n}, nil
 		}
 	case "ip":
-		if ap, err := netip.ParseAddrPort(v); err == nil && ap.Addr().Is4() && ap.Port() > 0 {
-			return Target{IP: ap.Addr(), Port: int(ap.Port())}, nil
+		v, proto, _ := strings.Cut(v, "/")
+		ap, err := netip.ParseAddrPort(v)
+		if err == nil && ap.Addr().Is4() && ap.Port() > 0 && (proto == "tcp" || proto == "udp") {
+			return Target{IP: ap.Addr(), Port: int(ap.Port()), Proto: proto}, nil
 		}
 	}
-	return Target{}, errors.New("target must be domain:NAME, port:N or ip:A.B.C.D:N")
+	return Target{}, errors.New("target must be domain:NAME, port:N or ip:A.B.C.D:N/tcp|udp")
 }
 
 func (t Target) String() string {
@@ -43,7 +46,7 @@ func (t Target) String() string {
 	case t.Domain != "":
 		return "domain:" + t.Domain
 	case t.IP.IsValid():
-		return "ip:" + netip.AddrPortFrom(t.IP, uint16(t.Port)).String() //nolint:gosec // 1..65535
+		return "ip:" + netip.AddrPortFrom(t.IP, uint16(t.Port)).String() + "/" + t.Proto //nolint:gosec // 1..65535
 	}
 	return "port:" + strconv.Itoa(t.Port)
 }
@@ -117,8 +120,17 @@ func (o Object) Passes(t Target) bool {
 		return true
 	case t.IP.IsValid() && o.inCIDRs(t.IP):
 		return true
+	}
+	return o.passesRules(t)
+}
+
+// passesRules is Passes without the CIDR rules.
+func (o Object) passesRules(t Target) bool {
+	switch {
 	case len(o.Ports) > 0 && t.Domain != "":
 		return slices.Contains(o.Ports, 443) && (len(o.Domains) == 0 || o.Lists(t))
+	case len(o.Ports) > 0 && t.IP.IsValid() && t.Proto == "tcp" && t.Port == 443 && len(o.Domains) > 0:
+		return false // a flow without a name: the SNI check drops it
 	case len(o.Ports) > 0:
 		return slices.Contains(o.Ports, t.Port)
 	case t.Domain != "":
@@ -165,7 +177,7 @@ func (o Object) Block(t Target) (Object, error) {
 		return o, ErrNoRules
 	case !o.Passes(t):
 		return o, nil
-	case !o.Lists(t), t.IP.IsValid() && o.Passes(Target{Port: t.Port}):
+	case !o.Lists(t), t.IP.IsValid() && o.passesRules(t):
 		return o, ErrNotListed
 	}
 	switch {

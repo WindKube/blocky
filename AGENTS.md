@@ -41,7 +41,7 @@
 - `Object.Observe` keeps rules unenforced (not a label). Every path that rebuilds an Object from input (rule form checkbox, API `PolicySpec.observe`) must carry it, or an edit silently switches the policy to enforce.
 - Allow/block from live traffic is `Store.Edit` (read-modify-write under the store lock, ReadOnlyError if the policy in effect isn't the actor's to edit, nil result deletes) with `Object.Allow/Block`. `Object.Passes` mirrors `blocky_egress` (legacy DNS+443 vs port-list mode); change it with the datapath.
 - CIDR rules (`allowed-cidrs`): only Docker labels are stored canonical; file/API/ui objects keep what was written (a bare IP is a /32). Compare with `sameCIDR`/`inCIDRs`, never string equality. `policy.ParseCIDRs` rejects /0, host bits set and IPv6.
-- An IP `Target` is the flow's address *and* port: `Passes` = in a CIDR or passes by port; `Allow` adds the /32; `Block` gives `ErrNotListed` when the port lets it through anyway or only a wider range lists it. Adding a port to any port-less object with rules (domains or CIDRs) is `ErrModeChange`: it would drop legacy DNS-to-resolvers.
+- An IP `Target` is the flow's address, port *and* protocol (`ip:A.B.C.D:N/tcp`): `Passes` = in a CIDR or passes by port, except tcp/443 under a port list with names (no SNI on that row, so the datapath drops it); `Allow` adds the /32; `Block` gives `ErrNotListed` when the port lets it through anyway or only a wider range lists it. Adding a port to any port-less object with rules (domains or CIDRs) is `ErrModeChange`: it would drop legacy DNS-to-resolvers.
 
 ## BPF policy maps (`internal/bpf`)
 
@@ -102,7 +102,7 @@
 - While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state), so a row prepended under the cursor can't put another row's button there.
 - The filter form fires `change` on blur even when nothing changed, and each `ws-send` clears and replays the table. app.js drops a send identical to the last one; without that, clicking a row button right after typing a filter removes the button between mousedown and mouseup and the click is lost (no dialog, no request).
 - Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
-- IP controls (`ip:A.B.C.D:PORT`) appear only on flows without a domain target and not to port 53: a name rule is the better rule, and a resolver /32 is noise.
+- IP controls (`ip:A.B.C.D:PORT/PROTO`) appear only on flows without a domain target and not to port 53: a name rule is the better rule, and a resolver /32 is noise.
 
 ## Reconciler (`internal/reconciler`)
 

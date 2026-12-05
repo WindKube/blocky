@@ -15,17 +15,17 @@ import (
 func dom(d string) Target { return Target{Domain: d} }
 func port(p int) Target   { return Target{Port: p} }
 func ip(s string, p int) Target {
-	return Target{IP: netip.MustParseAddr(s), Port: p}
+	return Target{IP: netip.MustParseAddr(s), Port: p, Proto: "tcp"}
 }
 
 func TestParseTarget(t *testing.T) {
 	for in, want := range map[string]Target{"domain:API.Example.com": dom("api.example.com"), "port:8080": port(8080),
-		"ip:10.0.0.1:5432": ip("10.0.0.1", 5432)} {
+		"ip:10.0.0.1:5432/tcp": ip("10.0.0.1", 5432)} {
 		if got, err := ParseTarget(in); err != nil || got != want || got.String() != strings.ToLower(in) {
 			t.Errorf("ParseTarget(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4", "ip:1.2.3.4:0", "ip:[::1]:80"} {
+	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4", "ip:1.2.3.4:80", "ip:1.2.3.4:0/tcp", "ip:1.2.3.4:80/icmp", "ip:[::1]:80/tcp"} {
 		if _, err := ParseTarget(in); err == nil {
 			t.Errorf("ParseTarget(%q): no error", in)
 		}
@@ -57,6 +57,9 @@ func TestPasses(t *testing.T) {
 		{no443, port(8080), true},
 		{Object{}, ip("10.0.0.1", 22), true},
 		{ports, ip("10.0.0.1", 443), true},
+		{both, ip("10.0.0.1", 443), false},
+		{both, Target{IP: netip.MustParseAddr("10.0.0.1"), Port: 443, Proto: "udp"}, true},
+		{Object{Domains: []string{"a.com"}, Ports: []int{443}, CIDRs: []string{"10.0.0.1/32"}}, ip("10.0.0.1", 443), true},
 		{ports, ip("10.0.0.1", 22), false},
 		{Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, ip("10.1.2.3", 22), true},
 		{Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, ip("11.0.0.1", 22), false},
@@ -102,6 +105,8 @@ func TestAllowBlock(t *testing.T) {
 		{"allow port with only cidrs", Object{CIDRs: []string{"10.0.0.1/32"}}, true, port(8080), Object{CIDRs: []string{"10.0.0.1/32"}}, ErrModeChange},
 		{"block ip", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.1/32", "10.0.0.2/32"}}, false, ip("10.0.0.1", 22), Object{Ports: []int{443}, CIDRs: []string{"10.0.0.2/32"}}, nil},
 		{"block bare ip", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.1"}}, false, ip("10.0.0.1", 22), Object{Ports: []int{443}}, nil},
+		{"allow sni-less https ip", Object{Domains: []string{"a.com"}, Ports: []int{53, 443}}, true, ip("10.0.0.1", 443), Object{Domains: []string{"a.com"}, Ports: []int{53, 443}, CIDRs: []string{"10.0.0.1/32"}}, nil},
+		{"block sni-less https ip", Object{Domains: []string{"a.com"}, Ports: []int{53, 443}, CIDRs: []string{"10.0.0.1/32"}}, false, ip("10.0.0.1", 443), Object{Domains: []string{"a.com"}, Ports: []int{53, 443}}, nil},
 		{"block ip in a range", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, false, ip("10.0.0.1", 22), Object{}, ErrNotListed},
 		{"block ip allowed by its port", Object{Ports: []int{22}, CIDRs: []string{"10.0.0.1/32"}}, false, ip("10.0.0.1", 22), Object{}, ErrNotListed},
 		{"block last enforced ip", Object{CIDRs: []string{"10.0.0.1/32"}}, false, ip("10.0.0.1", 22), Object{}, ErrLastRule},

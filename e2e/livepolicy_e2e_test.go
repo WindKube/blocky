@@ -156,7 +156,7 @@ func TestAllowBlockByIP(t *testing.T) {
 	goTo(t, page, d.URL+"/traffic")
 	must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(c.Name))
 
-	ctl := page.Locator("#flow-rows .pctl[data-target='ip:" + p.TargetIP + ":8080']").First()
+	ctl := page.Locator("#flow-rows .pctl[data-target='ip:" + p.TargetIP + ":8080/tcp']").First()
 	button := func(verb string) pw.Locator {
 		return ctl.GetByRole("button", pw.LocatorGetByRoleOptions{Name: verb + " " + p.TargetIP + " for " + c.Name, Exact: pw.Bool(true)})
 	}

@@ -37,8 +37,9 @@ func flowTargets(ev types.FlowEvent) []configsrc.Target {
 	case ev.DstPort == 53:
 		return []configsrc.Target{port}
 	}
-	if ip, err := netip.ParseAddr(ev.DstIP); err == nil && ip.Is4() && !ip.IsUnspecified() {
-		return []configsrc.Target{port, {IP: ip, Port: port.Port}}
+	ip, err := netip.ParseAddr(ev.DstIP)
+	if err == nil && ip.Is4() && !ip.IsUnspecified() && (ev.Protocol == "tcp" || ev.Protocol == "udp") {
+		return []configsrc.Target{port, {IP: ip, Port: port.Port, Proto: ev.Protocol}}
 	}
 	return []configsrc.Target{port}
 }
