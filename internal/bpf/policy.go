@@ -120,6 +120,24 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	return nil
 }
 
+// restore adopts the state of maps written by a previous daemon.
+func (t *policyTable) restore(lastGen uint32, live map[uint32]generation) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastGen = max(t.lastGen, lastGen)
+	t.live = live
+}
+
+func (t *policyTable) liveIfindexes() map[uint32]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[uint32]bool{}
+	for ifindex := range t.live {
+		out[ifindex] = true
+	}
+	return out
+}
+
 // clear removes ifindex's policy: meta first, so the program passes before
 // the rules disappear.
 func (t *policyTable) clear(ifindex uint32) error {

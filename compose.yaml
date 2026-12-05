@@ -25,9 +25,9 @@
 #   docker.sock           Docker events + container inspect (labels, PID), and
 #                         pausing containers blocky cannot filter.
 #   /sys/kernel/btf       CO-RE BTF for the running kernel.
-#   /sys/fs/bpf           BPFFS — currently unused (we don't pin maps), but
-#                         mounted so future pin support works without a
-#                         compose change.
+#   /sys/fs/bpf           BPFFS from the host: pinned maps and links keep every
+#                         policy enforced while blocky restarts. Without the
+#                         host mount the pins die with the container.
 #   blocky-data           BLOCKY_DATA_DIR: policies created in the dashboard.
 
 services:

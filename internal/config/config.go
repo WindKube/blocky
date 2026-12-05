@@ -22,6 +22,8 @@ type Config struct {
 	DockerHost           string `env:"BLOCKY_DOCKER_HOST" envDefault:"unix:///var/run/docker.sock"`
 	MaxRulesPerContainer int    `env:"BLOCKY_MAX_RULES_PER_CONTAINER" envDefault:"16"`
 	CTMapSize            uint32 `env:"BLOCKY_CT_MAP_SIZE" envDefault:"16384"`
+	// BPFPinDir keeps BPF maps and links across restarts; empty disables.
+	BPFPinDir string `env:"BLOCKY_BPF_PIN_DIR" envDefault:"/sys/fs/bpf/blocky"`
 	DNSCachePerContainer int    `env:"BLOCKY_DNS_CACHE_PER_CONTAINER" envDefault:"1024"`
 	// FlowCacheSize bounds the in-memory ring of recent flow events. The
 	// /v1/flows endpoint and dashboard WS replay read from it; at 5000

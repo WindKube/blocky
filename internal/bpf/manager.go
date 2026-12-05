@@ -31,6 +31,9 @@ type Manager struct {
 
 	policies *policyTable
 
+	pinDir   string
+	restored []int // ifindexes whose pinned links New adopted
+
 	events    chan types.FlowEvent
 	resolved  chan DNSResolved
 	reader    *ringbufReader
@@ -40,6 +43,10 @@ type Manager struct {
 // Options configure the loaded program. Zero values keep blocky.c's sizes.
 type Options struct {
 	CTMapSize uint32
+	// PinDir (on bpffs) keeps the policy maps and the links across daemon
+	// restarts: Close leaves the programs attached and New adopts them.
+	// Empty: nothing is pinned and Close detaches everything.
+	PinDir string
 }
 
 // New loads the BPF program. Caller must Close() it on shutdown.
@@ -55,7 +62,12 @@ func New(log zerolog.Logger, opts Options) (*Manager, error) {
 		spec.Maps["ct"].MaxEntries = opts.CTMapSize
 	}
 	var objs blockyBPFObjects
-	if err := spec.LoadAndAssign(&objs, nil); err != nil {
+	if opts.PinDir != "" {
+		err = loadPinned(log, spec, &objs, opts.PinDir)
+	} else {
+		err = spec.LoadAndAssign(&objs, nil)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
 	m := &Manager{
@@ -65,6 +77,13 @@ func New(log zerolog.Logger, opts Options) (*Manager, error) {
 		policies: newPolicyTable(log, objs.PolicyMeta, objs.PolicyExact, objs.PolicySuffix, objs.PolicyPorts, objs.PolicyResolvers, objs.PolicyInbound),
 		events:   make(chan types.FlowEvent, 1024),
 		resolved: make(chan DNSResolved, 1024),
+		pinDir:   opts.PinDir,
+	}
+	if m.pinDir != "" {
+		if err := m.restore(); err != nil {
+			_ = objs.Close()
+			return nil, err
+		}
 	}
 	r, err := newRingbufReader(objs.Events, m.events, log)
 	if err != nil {
@@ -89,15 +108,21 @@ func (m *Manager) Events() <-chan types.FlowEvent { return m.events }
 // one item per A-record observed on UDP/53 responses to attached containers.
 func (m *Manager) ResolvedNames() <-chan DNSResolved { return m.resolved }
 
-// Close detaches all links, closes maps + program, and stops the ringbuf readers.
+// Restored returns the ifindexes whose links a previous daemon left pinned.
+// The caller detaches those no container claims any more.
+func (m *Manager) Restored() []int { return m.restored }
+
+// Close closes maps, programs and links, and stops the ringbuf readers.
+// Pinned links stay attached and keep enforcing until the next New adopts
+// them; without a pin directory every link is detached.
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	for ifx, al := range m.links {
 		if err := al.egress.Close(); err != nil {
-			m.log.Error().Err(err).Int("ifindex", ifx).Msg("egress detach failed during shutdown")
+			m.log.Error().Err(err).Int("ifindex", ifx).Msg("closing egress link failed during shutdown")
 		}
 		if err := al.response.Close(); err != nil {
-			m.log.Error().Err(err).Int("ifindex", ifx).Msg("response detach failed during shutdown")
+			m.log.Error().Err(err).Int("ifindex", ifx).Msg("closing response link failed during shutdown")
 		}
 	}
 	m.links = map[int]attachedLinks{}
@@ -181,6 +206,14 @@ func (m *Manager) attach(ifindex int, p types.Policy, quarantine bool) error {
 		return fmt.Errorf("attach response tcx ifindex=%d: %w", ifindex, err)
 	}
 
+	if m.pinDir != "" {
+		// Without the pins enforcement works but ends with the daemon.
+		err := errors.Join(egressLink.Pin(m.linkPin(ifindex, "egress")),
+			responseLink.Pin(m.linkPin(ifindex, "response")))
+		if err != nil {
+			m.log.Error().Err(err).Int("ifindex", ifindex).Msg("pinning links failed; they detach when blocky stops")
+		}
+	}
 	m.links[ifindex] = attachedLinks{egress: egressLink, response: responseLink}
 	return nil
 }
@@ -195,6 +228,9 @@ func (m *Manager) Detach(ifindex int) error {
 	m.mu.Unlock()
 	var errs []error
 	if ok {
+		// Unpin first: closing a pinned link does not detach it.
+		_ = al.egress.Unpin()
+		_ = al.response.Unpin()
 		if err := al.egress.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close egress link ifindex=%d: %w", ifindex, err))
 		}

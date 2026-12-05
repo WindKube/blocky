@@ -51,6 +51,8 @@ type Reconciler struct {
 	// and waiting for a daemon or container restart.
 	resolvers     map[string][]string
 	readResolvers func(pid int) ([]netip.Addr, error)
+	// prunedRestored is set once links restored from pins were checked.
+	prunedRestored bool
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
@@ -175,7 +177,26 @@ func (r *Reconciler) seed(ctx context.Context) error {
 	r.saveState()
 	r.labels.Set(containers)
 	r.reconcileAll(ctx)
+	r.dropUnclaimedLinks()
 	return nil
+}
+
+// dropUnclaimedLinks detaches what a previous daemon left attached for
+// containers that are gone or no longer have a policy. Only after the first
+// sync: until then the restored links keep enforcing.
+func (r *Reconciler) dropUnclaimedLinks() {
+	if r.bpf == nil || r.prunedRestored {
+		return
+	}
+	r.prunedRestored = true
+	for _, ifindex := range r.bpf.Restored() {
+		if _, ok := r.LookupByIfindex(ifindex); ok {
+			continue
+		}
+		if err := r.bpf.Detach(ifindex); err != nil {
+			r.log.Error().Err(err).Int("ifindex", ifindex).Msg("detaching an unclaimed restored link failed")
+		}
+	}
 }
 
 func (r *Reconciler) consumeEvents(ctx context.Context, events <-chan docker.Event, errs <-chan error) error {
