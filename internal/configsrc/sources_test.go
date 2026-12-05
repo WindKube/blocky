@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,14 @@ func TestFromLabels(t *testing.T) {
 	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-https-domains": "a.com,*.b.com"}))
 	if !strings.Contains(o.Error, "wildcard") {
 		t.Errorf("wildcard label: Error = %q", o.Error)
+	}
+	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-cidrs": "10.0.0.0/8, 1.2.3.4"}))
+	if o.Error != "" || !slices.Equal(o.CIDRs, []string{"10.0.0.0/8", "1.2.3.4/32"}) {
+		t.Errorf("cidrs label: %+v", o)
+	}
+	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-cidrs": "0.0.0.0/0"}))
+	if !strings.Contains(o.Error, "blocky.allowed-cidrs") {
+		t.Errorf("/0 label: Error = %q", o.Error)
 	}
 }
 

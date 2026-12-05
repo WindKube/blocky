@@ -1,6 +1,8 @@
 package policy_test
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,6 +132,35 @@ func TestParseDomains(t *testing.T) {
 				t.Fatalf("Suffix mismatch: got %v want %v", got.Suffix, tc.want.Suffix)
 			}
 		})
+	}
+}
+
+func TestParseCIDRs(t *testing.T) {
+	got, err := policy.ParseCIDRs([]string{" 10.0.0.0/8", "", "1.2.3.4", "1.2.3.4/32", "192.168.0.0/16"})
+	if want := []string{"10.0.0.0/8", "1.2.3.4/32", "192.168.0.0/16"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("ParseCIDRs = %v, %v; want %v", got, err, want)
+	}
+	if got, err := policy.ParseCIDRs(nil); got != nil || err != nil {
+		t.Errorf("policy.ParseCIDRs(nil) = %v, %v", got, err)
+	}
+	for in, want := range map[string]string{
+		"0.0.0.0/0":   "every destination",
+		"10.0.0.1/8":  "did you mean 10.0.0.0/8",
+		"fd00::/8":    "only IPv4",
+		"::1":         "only IPv4",
+		"10.0.0.0/33": "not an IP",
+		"example.com": "not an IP",
+	} {
+		if _, err := policy.ParseCIDRs([]string{in}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("policy.ParseCIDRs(%q) = %v, want %q", in, err, want)
+		}
+	}
+	many := make([]string, policy.MaxCIDRs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("10.0.%d.0/24", i)
+	}
+	if _, err := policy.ParseCIDRs(many); err == nil {
+		t.Errorf("%d CIDRs: want error", len(many))
 	}
 }
 

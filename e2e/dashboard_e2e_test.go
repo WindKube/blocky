@@ -255,6 +255,15 @@ func TestDashboard(t *testing.T) {
 		must(t, expectVisible(page.GetByText("blocky-e2e-new updated")))
 		must(t, expectPW.Locator(group("blocky-e2e-new").Locator(".label-chip")).ToHaveText("8080"))
 
+		cidrsField := group("blocky-e2e-new").GetByLabel("Allowed CIDRs")
+		must(t, cidrsField.Fill("10.0.0.1/8"))
+		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
+		must(t, expectVisible(page.GetByText("did you mean 10.0.0.0/8")))
+		must(t, group("blocky-e2e-new").GetByLabel("Allowed CIDRs").Fill("10.0.0.0/8, 192.168.1.10"))
+		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
+		must(t, expectVisible(page.GetByText("blocky-e2e-new updated")))
+		must(t, expectPW.Locator(group("blocky-e2e-new").Locator(".label-chip")).ToHaveText([]string{"8080", "10.0.0.0/8", "192.168.1.10"}))
+
 		page.Once("dialog", func(d pw.Dialog) { _ = d.Accept() })
 		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Delete"}).Click())
 		must(t, expectVisible(page.GetByText("blocky-e2e-new deleted")))

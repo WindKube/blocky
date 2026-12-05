@@ -3,8 +3,10 @@ package configsrc
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"blocky/internal/docker"
@@ -12,14 +14,18 @@ import (
 
 func dom(d string) Target { return Target{Domain: d} }
 func port(p int) Target   { return Target{Port: p} }
+func ip(s string, p int) Target {
+	return Target{IP: netip.MustParseAddr(s), Port: p}
+}
 
 func TestParseTarget(t *testing.T) {
-	for in, want := range map[string]Target{"domain:API.Example.com": dom("api.example.com"), "port:8080": port(8080)} {
-		if got, err := ParseTarget(in); err != nil || got != want {
+	for in, want := range map[string]Target{"domain:API.Example.com": dom("api.example.com"), "port:8080": port(8080),
+		"ip:10.0.0.1:5432": ip("10.0.0.1", 5432)} {
+		if got, err := ParseTarget(in); err != nil || got != want || got.String() != strings.ToLower(in) {
 			t.Errorf("ParseTarget(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4"} {
+	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4", "ip:1.2.3.4:0", "ip:[::1]:80"} {
 		if _, err := ParseTarget(in); err == nil {
 			t.Errorf("ParseTarget(%q): no error", in)
 		}
@@ -49,6 +55,14 @@ func TestPasses(t *testing.T) {
 		{both, dom("b.com"), false},
 		{no443, dom("a.com"), false},
 		{no443, port(8080), true},
+		{Object{}, ip("10.0.0.1", 22), true},
+		{ports, ip("10.0.0.1", 443), true},
+		{ports, ip("10.0.0.1", 22), false},
+		{Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, ip("10.1.2.3", 22), true},
+		{Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, ip("11.0.0.1", 22), false},
+		{Object{CIDRs: []string{"10.0.0.1"}}, ip("10.0.0.1", 22), true},
+		{Object{CIDRs: []string{"10.0.0.1/32"}}, dom("a.com"), false},
+		{Object{CIDRs: []string{"10.0.0.1/32"}}, port(53), true},
 	} {
 		if got := c.o.Passes(c.t); got != c.want {
 			t.Errorf("%+v.Passes(%v) = %v, want %v", c.o, c.t, got, c.want)
@@ -81,6 +95,16 @@ func TestAllowBlock(t *testing.T) {
 		{"block last enforced rule", Object{Domains: []string{"a.com"}}, false, dom("a.com"), Object{}, ErrLastRule},
 		{"block last observed rule", Object{Domains: []string{"a.com"}, Observe: true}, false, dom("a.com"), Object{Observe: true}, nil},
 		{"block without rules", Object{Observe: true}, false, dom("a.com"), Object{Observe: true}, ErrNoRules},
+		{"first ip allow", Object{}, true, ip("10.0.0.1", 5432), Object{CIDRs: []string{"10.0.0.1/32"}, Observe: true}, nil},
+		{"allow ip in legacy mode", Object{Domains: []string{"a.com"}}, true, ip("10.0.0.1", 5432), Object{Domains: []string{"a.com"}, CIDRs: []string{"10.0.0.1/32"}}, nil},
+		{"allow ip in a range is a no-op", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, true, ip("10.0.0.1", 22), Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, nil},
+		{"allow ip on an allowed port is a no-op", Object{Ports: []int{443}}, true, ip("10.0.0.1", 443), Object{Ports: []int{443}}, nil},
+		{"allow port with only cidrs", Object{CIDRs: []string{"10.0.0.1/32"}}, true, port(8080), Object{CIDRs: []string{"10.0.0.1/32"}}, ErrModeChange},
+		{"block ip", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.1/32", "10.0.0.2/32"}}, false, ip("10.0.0.1", 22), Object{Ports: []int{443}, CIDRs: []string{"10.0.0.2/32"}}, nil},
+		{"block bare ip", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.1"}}, false, ip("10.0.0.1", 22), Object{Ports: []int{443}}, nil},
+		{"block ip in a range", Object{Ports: []int{443}, CIDRs: []string{"10.0.0.0/8"}}, false, ip("10.0.0.1", 22), Object{}, ErrNotListed},
+		{"block ip allowed by its port", Object{Ports: []int{22}, CIDRs: []string{"10.0.0.1/32"}}, false, ip("10.0.0.1", 22), Object{}, ErrNotListed},
+		{"block last enforced ip", Object{CIDRs: []string{"10.0.0.1/32"}}, false, ip("10.0.0.1", 22), Object{}, ErrLastRule},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := c.in

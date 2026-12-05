@@ -233,10 +233,11 @@ func sameOrigin(cop *http.CrossOriginProtection) gin.HandlerFunc {
 	}
 }
 
-// ruleFromForm reads domains and ports as comma/whitespace-separated lists.
+// ruleFromForm reads domains, ports and CIDRs as comma/whitespace-separated
+// lists.
 func ruleFromForm(c *gin.Context, name string) (configsrc.Object, error) {
 	o := configsrc.Object{Name: strings.TrimSpace(name), Domains: splitList(c.PostForm("domains")),
-		Observe: c.PostForm("observe") == "true"}
+		CIDRs: splitList(c.PostForm("cidrs")), Observe: c.PostForm("observe") == "true"}
 	for _, p := range splitList(c.PostForm("ports")) {
 		n, err := strconv.Atoi(p)
 		if err != nil {

@@ -43,9 +43,10 @@ type generation struct {
 	ports     []uint16
 	resolvers []uint32
 	inbound   []blockyBPFInboundKeyT
+	cidrs     []blockyBPFCidrKeyT
 
-	// The policy itself, to compare with a rewrite. ports, resolvers and
-	// inbound are sorted; meta.Gen is gen.
+	// The policy itself, to compare with a rewrite. ports, resolvers,
+	// inbound and cidrs are sorted; meta.Gen is gen.
 	exactNames, suffixNames []string
 	meta                    blockyBPFPolicyMetaT
 }
@@ -56,6 +57,9 @@ func (g *generation) sortSets() {
 	slices.SortFunc(g.inbound, func(a, b blockyBPFInboundKeyT) int {
 		return cmp.Or(cmp.Compare(a.Proto, b.Proto), cmp.Compare(a.Port, b.Port))
 	})
+	slices.SortFunc(g.cidrs, func(a, b blockyBPFCidrKeyT) int {
+		return cmp.Or(cmp.Compare(a.Ip, b.Ip), cmp.Compare(a.Prefixlen, b.Prefixlen))
+	})
 }
 
 // samePolicy reports whether g and o enforce the same thing, gens aside.
@@ -65,7 +69,10 @@ func (g generation) samePolicy(o generation) bool {
 	sameInbound := slices.EqualFunc(g.inbound, o.inbound, func(a, b blockyBPFInboundKeyT) bool {
 		return a.Port == b.Port && a.Proto == b.Proto
 	})
-	return gm == om && sameInbound && slices.Equal(g.ports, o.ports) &&
+	sameCIDRs := slices.EqualFunc(g.cidrs, o.cidrs, func(a, b blockyBPFCidrKeyT) bool {
+		return a.Ip == b.Ip && a.Prefixlen == b.Prefixlen
+	})
+	return gm == om && sameInbound && sameCIDRs && slices.Equal(g.ports, o.ports) &&
 		slices.Equal(g.resolvers, o.resolvers) &&
 		slices.Equal(g.exactNames, o.exactNames) && slices.Equal(g.suffixNames, o.suffixNames)
 }
@@ -76,17 +83,17 @@ func (g generation) samePolicy(o generation) bool {
 // Gens come from one counter and are never reused, so ct entries cached under
 // an old policy (or an earlier container on a recycled ifindex) miss.
 type policyTable struct {
-	log                                            zerolog.Logger
-	meta, exact, suffix, ports, resolvers, inbound policyMap
+	log                                                   zerolog.Logger
+	meta, exact, suffix, ports, resolvers, inbound, cidrs policyMap
 
 	mu      sync.Mutex
 	lastGen uint32
 	live    map[uint32]generation // ifindex -> gen policy_meta points at
 }
 
-func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers, inbound policyMap) *policyTable {
+func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers, inbound, cidrs policyMap) *policyTable {
 	return &policyTable{
-		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports, resolvers: resolvers, inbound: inbound,
+		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports, resolvers: resolvers, inbound: inbound, cidrs: cidrs,
 		live: map[uint32]generation{},
 	}
 }
@@ -123,15 +130,20 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	if err != nil {
 		return err
 	}
+	cidrs, err := parseCIDRs(p.CIDRs)
+	if err != nil {
+		return err
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	next := generation{
-		ports: slices.Clone(p.Ports), resolvers: resolvers, inbound: inbound,
+		ports: slices.Clone(p.Ports), resolvers: resolvers, inbound: inbound, cidrs: cidrs,
 		exactNames: slices.Clone(p.Exact), suffixNames: slices.Clone(p.Suffix),
 		meta: buildMeta(p, quarantine, 0),
 	}
+	next.meta.N_cidrs = uint8(len(cidrs))
 	next.sortSets()
 	if cur, ok := t.live[ifindex]; ok && cur.samePolicy(next) {
 		return nil
@@ -140,6 +152,9 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	next.gen, next.meta.Gen = t.lastGen, t.lastGen
 	for i := range next.inbound {
 		next.inbound[i].Gen = next.gen
+	}
+	for i := range next.cidrs {
+		next.cidrs[i].Gen = next.gen
 	}
 	if err := t.writeGen(&next, p); err != nil {
 		return errors.Join(err, t.deleteGen(next))
@@ -227,6 +242,12 @@ func (t *policyTable) writeGen(next *generation, p types.Policy) error {
 			return fmt.Errorf("policy_inbound[%d/%d]: %w", k.Port, k.Proto, err)
 		}
 	}
+	for _, k := range next.cidrs {
+		v := uint8(1)
+		if err := t.cidrs.Update(&k, &v, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("policy_cidrs: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -251,6 +272,9 @@ func (t *policyTable) deleteGen(g generation) error {
 	}
 	for _, k := range g.inbound {
 		del(t.inbound, &k, "policy_inbound")
+	}
+	for _, k := range g.cidrs {
+		del(t.cidrs, &k, "policy_cidrs")
 	}
 	return errors.Join(errs...)
 }
@@ -302,6 +326,26 @@ func buildRuleVal(name string) blockyBPFRuleValT {
 	}
 	v.Len = uint16(n)
 	return v
+}
+
+// parseCIDRs turns IPv4 prefixes into policy_cidrs keys without a gen.
+func parseCIDRs(cidrs []string) ([]blockyBPFCidrKeyT, error) {
+	if len(cidrs) > policy.MaxCIDRs {
+		return nil, fmt.Errorf("too many CIDR rules: %d (max %d)", len(cidrs), policy.MaxCIDRs)
+	}
+	var out []blockyBPFCidrKeyT
+	for _, s := range cidrs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.Addr().Is4() || p.Bits() == 0 || p.Masked() != p {
+			return nil, fmt.Errorf("CIDR %q: not a canonical IPv4 prefix", s)
+		}
+		b := p.Addr().As4()
+		k := blockyBPFCidrKeyT{Prefixlen: 32 + uint32(p.Bits()), Ip: binary.LittleEndian.Uint32(b[:])} //nolint:gosec // 1..32
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }
 
 // parseInbound turns Docker port specs ("80/tcp") into policy_inbound keys

@@ -116,6 +116,10 @@ func FromLabels(c docker.Container) (Object, bool) {
 	for _, p := range ports {
 		o.Ports = append(o.Ports, int(p))
 	}
+	cidrs := strings.Split(c.Labels[policy.LabelKeyCIDRs], ",")
+	if o.CIDRs, err = policy.ParseCIDRs(cidrs); err != nil && o.Error == "" {
+		o.Error = policy.LabelKeyCIDRs + ": " + err.Error()
+	}
 	return o, true
 }
 

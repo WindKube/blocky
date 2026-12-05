@@ -209,10 +209,11 @@ func RangeBucketLabel(r string) string {
 }
 
 // allRules returns the flat list of policy entries for one container — exact
-// names first, then suffixes (preserving the dot-prefix), then port numbers.
+// names first, then suffixes (preserving the dot-prefix), then port numbers,
+// then CIDRs.
 // Used by the chip column in the containers table.
 func allRules(c types.Container) []string {
-	out := make([]string, 0, len(c.Policy.Exact)+len(c.Policy.Suffix)+len(c.Policy.Ports))
+	out := make([]string, 0, len(c.Policy.Exact)+len(c.Policy.Suffix)+len(c.Policy.Ports)+len(c.Policy.CIDRs))
 	out = append(out, c.Policy.Exact...)
 	for _, s := range c.Policy.Suffix {
 		out = append(out, "*."+strings.TrimPrefix(s, "."))
@@ -220,5 +221,5 @@ func allRules(c types.Container) []string {
 	for _, p := range c.Policy.Ports {
 		out = append(out, fmt.Sprintf(":%d", p))
 	}
-	return out
+	return append(out, c.Policy.CIDRs...)
 }

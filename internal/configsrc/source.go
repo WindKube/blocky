@@ -45,6 +45,7 @@ type Object struct {
 	Name    string   `json:"name" yaml:"container"`
 	Domains []string `json:"allowed_https_domains,omitempty" yaml:"allowed-https-domains"`
 	Ports   []int    `json:"allowed_ports,omitempty" yaml:"allowed-ports"`
+	CIDRs   []string `json:"allowed_cidrs,omitempty" yaml:"allowed-cidrs"`
 	// Observe keeps the rules from being enforced: every flow is allowed and
 	// the dashboard shows which ones the rules would block.
 	Observe bool   `json:"observe,omitempty" yaml:"observe"`
@@ -56,7 +57,7 @@ type Object struct {
 }
 
 // Policy compiles the object with the same rules the Docker labels use. An
-// object with no domains and no ports is observe-only, as is one with Observe.
+// object with no rules is observe-only, as is one with Observe.
 func (o Object) Policy(maxRules int) (types.Policy, error) {
 	if o.Error != "" {
 		return types.Policy{}, errors.New(o.Error)
@@ -73,6 +74,9 @@ func (o Object) Policy(maxRules int) (types.Policy, error) {
 		ports[i] = strconv.Itoa(n)
 	}
 	if p.Ports, err = policy.ParsePorts(strings.Join(ports, ",")); err != nil {
+		return types.Policy{}, err
+	}
+	if p.CIDRs, err = policy.ParseCIDRs(o.CIDRs); err != nil {
 		return types.Policy{}, err
 	}
 	p.Observe = o.Observe || !p.HasRules()

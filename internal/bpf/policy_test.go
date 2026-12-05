@@ -15,9 +15,9 @@ import (
 // fakeMaps mimics the policy maps. After every successful mutation it
 // calls check, which plays the BPF program reading the maps at that instant.
 type fakeMaps struct {
-	meta, exact, suffix, ports, resolvers, inbound *fakeMap
-	check                                          func()
-	fail                                           func(m, op string, key any) error
+	meta, exact, suffix, ports, resolvers, inbound, cidrs *fakeMap
+	check                                                 func()
+	fail                                                  func(m, op string, key any) error
 }
 
 type fakeMap struct {
@@ -29,7 +29,7 @@ type fakeMap struct {
 func newFakeMaps() *fakeMaps {
 	f := &fakeMaps{}
 	mk := func(n string) *fakeMap { return &fakeMap{name: n, fm: f, data: map[any]any{}} }
-	f.meta, f.exact, f.suffix, f.ports, f.resolvers, f.inbound = mk("meta"), mk("exact"), mk("suffix"), mk("ports"), mk("resolvers"), mk("inbound")
+	f.meta, f.exact, f.suffix, f.ports, f.resolvers, f.inbound, f.cidrs = mk("meta"), mk("exact"), mk("suffix"), mk("ports"), mk("resolvers"), mk("inbound"), mk("cidrs")
 	return f
 }
 
@@ -67,7 +67,7 @@ func (m *fakeMap) Delete(key any) error {
 }
 
 func (f *fakeMaps) table() *policyTable {
-	return newPolicyTable(zerolog.Nop(), f.meta, f.exact, f.suffix, f.ports, f.resolvers, f.inbound)
+	return newPolicyTable(zerolog.Nop(), f.meta, f.exact, f.suffix, f.ports, f.resolvers, f.inbound, f.cidrs)
 }
 
 // visible is what the BPF program would enforce for ifindex right now, or an
@@ -121,6 +121,15 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 		}
 	}
 	slices.Sort(p.Inbound)
+	for k := range f.cidrs.data {
+		if ck := k.(blockyBPFCidrKeyT); ck.Gen == meta.Gen {
+			p.CIDRs = append(p.CIDRs, fmt.Sprintf("%s/%d", ipToString(ck.Ip), ck.Prefixlen-32))
+		}
+	}
+	slices.Sort(p.CIDRs)
+	if len(p.CIDRs) != int(meta.N_cidrs) {
+		return nil, fmt.Errorf("gen %d has %d CIDRs, meta says %d", meta.Gen, len(p.CIDRs), meta.N_cidrs)
+	}
 	if len(p.Ports) != int(meta.N_ports) {
 		return nil, fmt.Errorf("gen %d has %d ports, meta says %d", meta.Gen, len(p.Ports), meta.N_ports)
 	}
@@ -128,7 +137,7 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 }
 
 func (f *fakeMaps) entries() int {
-	return len(f.exact.data) + len(f.suffix.data) + len(f.ports.data) + len(f.resolvers.data) + len(f.inbound.data)
+	return len(f.exact.data) + len(f.suffix.data) + len(f.ports.data) + len(f.resolvers.data) + len(f.inbound.data) + len(f.cidrs.data)
 }
 
 func samePolicy(a, b *types.Policy) bool {
@@ -137,7 +146,8 @@ func samePolicy(a, b *types.Policy) bool {
 	}
 	return slices.Equal(a.Exact, b.Exact) && slices.Equal(a.Suffix, b.Suffix) &&
 		slices.Equal(a.Ports, b.Ports) && a.Observe == b.Observe &&
-		slices.Equal(a.Resolvers, b.Resolvers) && slices.Equal(a.Inbound, b.Inbound)
+		slices.Equal(a.Resolvers, b.Resolvers) && slices.Equal(a.Inbound, b.Inbound) &&
+		slices.Equal(a.CIDRs, b.CIDRs)
 }
 
 func TestPolicySwapIsAtomic(t *testing.T) {
@@ -148,6 +158,8 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 		{Exact: []string{"a.example.com", "b.example.com"}, Suffix: []string{"*.x.io"}, Ports: []uint16{53, 443}},
 		{Observe: true},
 		{Exact: []string{"e.example.com"}, Resolvers: []string{"1.1.1.1"}},
+		{CIDRs: []string{"10.0.0.0/8", "192.168.1.7/32"}, Ports: []uint16{53}},
+		{CIDRs: []string{"10.1.0.0/16"}, Resolvers: []string{"1.1.1.1"}},
 	}
 	f := newFakeMaps()
 	tbl := f.table()
@@ -173,7 +185,7 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 		if !samePolicy(got, want) {
 			t.Fatalf("step %d: live %+v, want %+v", i, got, want)
 		}
-		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports) + len(want.Resolvers) + len(want.Inbound); f.entries() != n {
+		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports) + len(want.Resolvers) + len(want.Inbound) + len(want.CIDRs); f.entries() != n {
 			t.Fatalf("step %d: %d entries in maps, want %d (old generation leaked)", i, f.entries(), n)
 		}
 		before = want
@@ -184,10 +196,11 @@ func TestPolicyFailedWriteKeepsPrevious(t *testing.T) {
 	const ifx = 3
 	old := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443}}
 	next := types.Policy{Exact: []string{"b.example.com", "c.example.com"}, Ports: []uint16{53, 443},
-		Resolvers: []string{"10.0.0.2", "10.0.0.3"}, Inbound: []string{"8080/tcp", "8080/udp"}}
+		Resolvers: []string{"10.0.0.2", "10.0.0.3"}, Inbound: []string{"8080/tcp", "8080/udp"},
+		CIDRs: []string{"10.10.0.1/32", "10.9.0.0/16"}}
 	boom := errors.New("map full")
 
-	for _, failAt := range []string{"exact", "ports", "resolvers", "inbound", "meta"} {
+	for _, failAt := range []string{"exact", "ports", "resolvers", "inbound", "cidrs", "meta"} {
 		t.Run(failAt, func(t *testing.T) {
 			f := newFakeMaps()
 			tbl := f.table()
@@ -221,8 +234,8 @@ func TestPolicyFailedWriteKeepsPrevious(t *testing.T) {
 			if got, _ := f.visible(ifx); !samePolicy(got, &next) {
 				t.Fatalf("retry: live %+v, want %+v", got, next)
 			}
-			if f.entries() != 8 {
-				t.Fatalf("retry: %d entries, want 8", f.entries())
+			if f.entries() != 10 {
+				t.Fatalf("retry: %d entries, want 10", f.entries())
 			}
 		})
 	}
@@ -343,6 +356,19 @@ func TestParseInbound(t *testing.T) {
 	}
 }
 
+func TestParseCIDRs(t *testing.T) {
+	got, err := parseCIDRs([]string{"10.0.0.0/8", "192.168.1.7/32", "10.0.0.0/8"})
+	want := []blockyBPFCidrKeyT{{Prefixlen: 40, Ip: 0x0000000a}, {Prefixlen: 64, Ip: 0x0701a8c0}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("parseCIDRs = %+v, %v; want %+v", got, err, want)
+	}
+	for _, bad := range []string{"10.0.0.1/8", "0.0.0.0/0", "fd00::/8", "10.0.0.1", "x"} {
+		if _, err := parseCIDRs([]string{bad}); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}
+
 // Rewriting the live policy keeps its gen, so ct verdicts of open flows
 // stay valid; any change, or a quarantine, takes a new one.
 func TestPolicyIdenticalRewriteKeepsGen(t *testing.T) {
@@ -351,13 +377,15 @@ func TestPolicyIdenticalRewriteKeepsGen(t *testing.T) {
 	tbl := f.table()
 	gen := func() uint32 { return f.meta.data[uint32(ifx)].(blockyBPFPolicyMetaT).Gen }
 	p := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443, 53},
-		Resolvers: []string{"10.0.0.3", "10.0.0.2"}, Inbound: []string{"80/tcp", "53/udp"}}
+		Resolvers: []string{"10.0.0.3", "10.0.0.2"}, Inbound: []string{"80/tcp", "53/udp"},
+		CIDRs: []string{"10.1.0.0/16", "10.0.0.7/32"}}
 	if err := tbl.write(ifx, p, false); err != nil {
 		t.Fatal(err)
 	}
 	g := gen()
 	same := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{53, 443},
-		Resolvers: []string{"10.0.0.2", "10.0.0.3"}, Inbound: []string{"53/udp", "80/tcp", "80/tcp"}}
+		Resolvers: []string{"10.0.0.2", "10.0.0.3"}, Inbound: []string{"53/udp", "80/tcp", "80/tcp"},
+		CIDRs: []string{"10.0.0.7/32", "10.1.0.0/16"}}
 	f.check = func() { t.Fatal("identical rewrite touched the maps") }
 	if err := tbl.write(ifx, same, false); err != nil {
 		t.Fatal(err)
@@ -368,6 +396,7 @@ func TestPolicyIdenticalRewriteKeepsGen(t *testing.T) {
 		quarantine bool
 	}{
 		{types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{53, 443}}, false},
+		{types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{53, 443}, CIDRs: []string{"10.0.0.7/32"}}, false},
 		{types.Policy{}, true},
 		{types.Policy{}, true},
 		{p, false},
@@ -375,7 +404,7 @@ func TestPolicyIdenticalRewriteKeepsGen(t *testing.T) {
 		if err := tbl.write(ifx, next.p, next.quarantine); err != nil {
 			t.Fatal(err)
 		}
-		if changed := gen() != g; changed == (i == 2) {
+		if changed := gen() != g; changed == (i == 3) {
 			t.Fatalf("step %d: gen %d -> %d", i, g, gen())
 		}
 		g = gen()

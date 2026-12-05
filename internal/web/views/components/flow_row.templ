@@ -37,7 +37,7 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl) {
 					<span class="domain__name">{ flowName(ev) }</span>
 					<span class="mono faint" style="font-size:11px;">:{ strconv.Itoa(int(ev.DstPort)) }</span>
 					if withPolicy && ev.Name != "" {
-						<span class="mono faint" style="font-size:11px;" title="Policies match names (TLS SNI) and ports, not IPs: a domain rule covers every IP the name resolves to">{ ev.DstIP }</span>
+						<span class="mono faint" style="font-size:11px;" title="A domain rule (TLS SNI) covers every IP the name resolves to">{ ev.DstIP }</span>
 					}
 				</div>
 			</td>

@@ -8,6 +8,8 @@
 //   - blocky.allowed-ports: comma-separated TCP/UDP port numbers (decimal).
 //     If set, traffic to any port outside the list is dropped. 53 and 443
 //     must be included explicitly if the container needs them.
+//   - blocky.allowed-cidrs: comma-separated IPv4 addresses or CIDR ranges.
+//     Any flow to them is allowed, whatever the port or SNI.
 //
 // Duplicates are removed (preserving first-seen order) so output is
 // deterministic.
@@ -16,6 +18,8 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,6 +40,9 @@ const LabelKeyDomains = "blocky.allowed-https-domains"
 
 // LabelKeyPorts is the docker label carrying the destination-port allow-list.
 const LabelKeyPorts = "blocky.allowed-ports"
+
+// LabelKeyCIDRs is the docker label carrying the destination CIDR allow-list.
+const LabelKeyCIDRs = "blocky.allowed-cidrs"
 
 // IsEnabled reports whether the given docker label value opts the container
 // in to blocky management. Accepted positive values are "true", "1", "yes"
@@ -61,6 +68,52 @@ const MaxRulesPerKind = 16
 // MaxPorts is the maximum number of ports the BPF program can hold per
 // container. Mirrors the MAX_PORTS define in blocky.c.
 const MaxPorts = 16
+
+// MaxCIDRs is the maximum number of CIDR rules per container. Mirrors
+// MAX_CIDRS in blocky.c.
+const MaxCIDRs = 64
+
+// ParseCIDRs normalizes destination CIDR rules: a bare address is a /32,
+// duplicates are dropped and the output is in canonical prefix form. A
+// prefix with host bits set is rejected rather than masked, and so is a /0:
+// it would allow every destination, which is what having no policy does.
+// IPv6 is rejected until the datapath filters it (a policy drops all IPv6).
+func ParseCIDRs(entries []string) ([]string, error) {
+	var out []string
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		var pfx netip.Prefix
+		var err error
+		if strings.Contains(entry, "/") {
+			pfx, err = netip.ParsePrefix(entry)
+		} else {
+			var a netip.Addr
+			if a, err = netip.ParseAddr(entry); err == nil {
+				pfx = netip.PrefixFrom(a, a.BitLen())
+			}
+		}
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("entry %q: not an IP address or CIDR range", raw)
+		case !pfx.Addr().Is4():
+			return nil, fmt.Errorf("entry %q: only IPv4 is supported (a policy drops all IPv6)", raw)
+		case pfx.Bits() == 0:
+			return nil, fmt.Errorf("entry %q: allows every destination; remove the policy instead", raw)
+		case pfx.Masked() != pfx:
+			return nil, fmt.Errorf("entry %q: host bits set, did you mean %s?", raw, pfx.Masked())
+		}
+		if s := pfx.String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+		if len(out) > MaxCIDRs {
+			return nil, fmt.Errorf("too many CIDR rules (>%d)", MaxCIDRs)
+		}
+	}
+	return out, nil
+}
 
 // ParseDomains compiles the blocky.allowed-https-domains label value into the
 // Exact/Suffix fields of a Policy.

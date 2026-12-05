@@ -32,6 +32,7 @@ const (
 	ReasonQuarantined      Reason = "quarantined"
 	ReasonIPv6Blocked      Reason = "ipv6-blocked"
 	ReasonDNSBlocked       Reason = "dns-blocked"
+	ReasonCIDRAllowed      Reason = "cidr-allowed"
 )
 
 // Policy is the compiled allowlist for one container.
@@ -47,9 +48,12 @@ const (
 // every drop becomes an allow, but the per-flow event is still emitted so
 // the operator can inspect what the container does in the dashboard.
 type Policy struct {
-	Exact   []string `json:"exact"`
-	Suffix  []string `json:"suffix"`
-	Ports   []uint16 `json:"ports,omitempty"`
+	Exact  []string `json:"exact"`
+	Suffix []string `json:"suffix"`
+	Ports  []uint16 `json:"ports,omitempty"`
+	// CIDRs are IPv4 prefixes ("10.0.0.0/8", "1.2.3.4/32") any flow to
+	// which is allowed, whatever the port or SNI.
+	CIDRs   []string `json:"cidrs,omitempty"`
 	Observe bool     `json:"observe,omitempty"`
 	// Resolvers are the IPv4 DNS servers the container may query when no
 	// port list is set. Filled in from the container's resolv.conf.
@@ -60,9 +64,9 @@ type Policy struct {
 }
 
 // HasRules reports whether the policy has any allow entries (Exact/Suffix/
-// Ports). Observe-only policies return false here.
+// Ports/CIDRs). Observe-only policies return false here.
 func (p Policy) HasRules() bool {
-	return len(p.Exact)+len(p.Suffix)+len(p.Ports) > 0
+	return len(p.Exact)+len(p.Suffix)+len(p.Ports)+len(p.CIDRs) > 0
 }
 
 // IsActive reports whether the BPF program should be attached for this
