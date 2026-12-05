@@ -13,9 +13,8 @@ import templruntime "github.com/a-h/templ/runtime"
 // out-of-band swaps via the WS stream and are prepended to #flow-rows so the
 // newest event is always on top.
 //
-// withChart controls whether the legend/columns differ — the Live traffic
-// focused view sets it true to render a wider table.
-func FlowTable() templ.Component {
+// withPolicy adds the allow/block column the Live traffic view's rows fill.
+func FlowTable(withPolicy bool) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -32,7 +31,17 @@ func FlowTable() templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div style=\"overflow:auto; max-height:460px;\" tabindex=\"0\" role=\"region\" aria-label=\"Recent flows\"><table class=\"table\"><thead><tr><th style=\"width:12%\">Time</th><th style=\"width:9%\">Action</th><th style=\"width:18%\">Container</th><th>SNI / Host</th><th style=\"width:7%\">Proto</th><th class=\"num\" style=\"width:10%\">Bytes</th><th class=\"num\" style=\"width:8%\">RTT</th></tr></thead> <tbody id=\"flow-rows\"></tbody></table></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div style=\"overflow:auto; max-height:460px;\" tabindex=\"0\" role=\"region\" aria-label=\"Recent flows\"><table class=\"table\"><thead><tr><th style=\"width:12%\">Time</th><th style=\"width:9%\">Action</th><th style=\"width:18%\">Container</th><th>SNI / Host</th><th style=\"width:7%\">Proto</th><th class=\"num\" style=\"width:10%\">Bytes</th><th class=\"num\" style=\"width:8%\">RTT</th>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if withPolicy {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<th style=\"width:24%\">Policy</th>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</tr></thead> <tbody id=\"flow-rows\"></tbody></table></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

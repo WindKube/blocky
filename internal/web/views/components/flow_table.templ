@@ -4,9 +4,8 @@ package components
 // out-of-band swaps via the WS stream and are prepended to #flow-rows so the
 // newest event is always on top.
 //
-// withChart controls whether the legend/columns differ — the Live traffic
-// focused view sets it true to render a wider table.
-templ FlowTable() {
+// withPolicy adds the allow/block column the Live traffic view's rows fill.
+templ FlowTable(withPolicy bool) {
 	<div style="overflow:auto; max-height:460px;" tabindex="0" role="region" aria-label="Recent flows">
 		<table class="table">
 			<thead>
@@ -18,6 +17,9 @@ templ FlowTable() {
 					<th style="width:7%">Proto</th>
 					<th class="num" style="width:10%">Bytes</th>
 					<th class="num" style="width:8%">RTT</th>
+					if withPolicy {
+						<th style="width:24%">Policy</th>
+					}
 				</tr>
 			</thead>
 			<tbody id="flow-rows"></tbody>

@@ -69,6 +69,12 @@ func TestRuleRoutesEnforceOwnership(t *testing.T) {
 	if !ok || o.Origin != configsrc.OriginUI || len(o.Domains) != 2 || len(o.Ports) != 2 {
 		t.Fatalf("db = %+v, %v", o, ok)
 	}
+	if q := post("/rules/db", url.Values{"domains": {"a.com"}, "observe": {"true"}}); q.Get("error") != "" {
+		t.Fatalf("update db: %v", q)
+	}
+	if o, _ := store.Resolve("db"); !o.Observe || len(o.Ports) != 0 {
+		t.Fatalf("observe checkbox: %+v", o)
+	}
 	if q := post("/rules/db", url.Values{"ports": {"x"}}); !strings.Contains(q.Get("error"), "not a number") {
 		t.Errorf("bad port: %v", q)
 	}

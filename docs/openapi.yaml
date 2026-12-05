@@ -92,6 +92,9 @@ components:
           description: Container name
           pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
           type: string
+        observe:
+          description: Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only.
+          type: boolean
       required:
         - name
       type: object
@@ -428,6 +431,9 @@ components:
         name:
           description: Container name; the policy's stable ID.
           type: string
+        observe:
+          description: "The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."
+          type: boolean
         origin:
           description: "Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."
           enum:
@@ -452,6 +458,7 @@ components:
         - name
         - allowed_https_domains
         - allowed_ports
+        - observe
         - origin
         - active
         - read_only
@@ -486,6 +493,9 @@ components:
           type:
             - array
             - "null"
+        observe:
+          description: Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only.
+          type: boolean
       type: object
     SettingsOutputBody:
       additionalProperties: false

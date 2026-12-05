@@ -22,9 +22,9 @@ window.__blockyToggleTheme = function () {
 };
 
 // ── Recent traffic: pause/resume row prepending ───────────────────────────
-// Every WS message is a flow row, swapped out-of-band by the ws extension
-// (htmx:beforeSwap never fires for those). While paused, cancel the message
-// before it is swapped; polls keep working.
+// WS messages are flow rows or policy-control updates, swapped out-of-band
+// by the ws extension (htmx:beforeSwap never fires for those). While paused,
+// cancel the rows before they are swapped; control updates still apply.
 window.__blockyTogglePause = function () {
     window.__blockyPaused = !window.__blockyPaused;
     var btn = document.getElementById('flow-pause');
@@ -34,9 +34,62 @@ window.__blockyTogglePause = function () {
         btn.setAttribute('aria-pressed', window.__blockyPaused ? 'true' : 'false');
     }
 };
-document.addEventListener('htmx:wsBeforeMessage', function (e) {
-    if (window.__blockyPaused) e.preventDefault();
+// A blur fires "change" on the filter form even when nothing changed. Sending
+// the same filter again would clear and replay the table, taking a row button
+// away between mousedown and mouseup, so drop it.
+var lastFilter = null;
+document.addEventListener('htmx:wsConfigSend', function (e) {
+    var f = JSON.stringify(e.detail.parameters);
+    if (f === lastFilter) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+    }
+    lastFilter = f;
 });
+document.addEventListener('htmx:wsOpen', function () { lastFilter = null; });
+
+// Rows arriving while the pointer is over a table with policy buttons are
+// held and inserted once it leaves, so a button never moves under the cursor
+// and a click can't land on another row's allow/block.
+var heldRows = [];
+function overPolicyRows() {
+    var t = document.getElementById('flow-rows');
+    return !!t && t.matches(':hover') && !!t.querySelector('.pctl');
+}
+document.addEventListener('htmx:wsBeforeMessage', function (e) {
+    var msg = String(e.detail.message);
+    if (msg.lastIndexOf('<tbody', 0) !== 0) return;
+    if (window.__blockyPaused) {
+        e.preventDefault();
+    } else if (overPolicyRows()) {
+        e.preventDefault();
+        heldRows.push(msg);
+        if (heldRows.length > 500) heldRows.shift();
+    }
+});
+document.addEventListener('mouseout', function (e) {
+    var tbody = document.getElementById('flow-rows');
+    if (!heldRows.length || !tbody || tbody.contains(e.relatedTarget)) return;
+    var rows = heldRows;
+    heldRows = [];
+    for (var i = 0; i < rows.length; i++) {
+        var tpl = document.createElement('template');
+        tpl.innerHTML = '<table>' + rows[i] + '</table>';
+        var tr = tpl.content.querySelector('tr');
+        if (!tr) continue;
+        tbody.insertBefore(tr, tbody.firstChild);
+        // Control updates sent while the row was held went to the visible
+        // copies only; take their state.
+        tr.querySelectorAll('.pctl').forEach(function (ctl) {
+            var key = Array.from(ctl.classList).find(function (c) { return c.indexOf('pc-') === 0; });
+            var cur = key && Array.from(document.getElementsByClassName(key)).find(function (el) { return !tr.contains(el); });
+            if (cur) ctl.replaceWith(cur.cloneNode(true));
+        });
+        htmx.process(tr);
+    }
+});
+document.addEventListener('htmx:wsConfigSend', function () { heldRows = []; });
 
 (function () {
     'use strict';

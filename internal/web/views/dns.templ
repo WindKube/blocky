@@ -44,7 +44,7 @@ templ DNS(meta PageMeta) {
 					<div class="spacer" style="flex:1"></div>
 					<button type="button" id="flow-pause" class="btn mono" style="font-size:10.5px;" aria-pressed="false" onclick="window.__blockyTogglePause && window.__blockyTogglePause()" title="Pause / resume live row updates">PAUSE</button>
 				</div>
-				@components.FlowTable()
+				@components.FlowTable(false)
 			</div>
 
 			@components.CacheTable()

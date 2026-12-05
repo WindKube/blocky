@@ -12,7 +12,8 @@
 //   - DNS at        `/dns`           — chart + UDP/53 live table + IP→domain
 //     cache snapshot.
 //   - Rules at      `/rules`         — policies from every config source,
-//     with create/edit/delete for dashboard-owned ones.
+//     with create/edit/delete for dashboard-owned ones. Live traffic rows
+//     can allow or block their destination through the same store.
 //   - Settings at   `/settings`      — read-only environment configuration.
 //
 // All live updates flow through one `/ws` endpoint that subscribes to the
@@ -76,6 +77,9 @@ func (h *Handler) Register(r *gin.Engine) {
 	writes.POST("", h.CreateRule)
 	writes.POST("/:name", h.UpdateRule)
 	writes.POST("/:name/delete", h.DeleteRule)
+	writes.POST("/:name/allow", h.AllowTarget)
+	writes.POST("/:name/block", h.BlockTarget)
+	writes.POST("/:name/undo", h.UndoTarget)
 	r.GET("/settings", h.SettingsPage)
 	r.GET("/login", h.LoginPage)
 	r.POST("/login", h.Login)
@@ -231,7 +235,8 @@ func sameOrigin(cop *http.CrossOriginProtection) gin.HandlerFunc {
 
 // ruleFromForm reads domains and ports as comma/whitespace-separated lists.
 func ruleFromForm(c *gin.Context, name string) (configsrc.Object, error) {
-	o := configsrc.Object{Name: strings.TrimSpace(name), Domains: splitList(c.PostForm("domains"))}
+	o := configsrc.Object{Name: strings.TrimSpace(name), Domains: splitList(c.PostForm("domains")),
+		Observe: c.PostForm("observe") == "true"}
 	for _, p := range splitList(c.PostForm("ports")) {
 		n, err := strconv.Atoi(p)
 		if err != nil {

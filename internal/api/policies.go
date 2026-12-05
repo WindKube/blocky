@@ -14,6 +14,7 @@ import (
 type PolicySpec struct {
 	AllowedHTTPSDomains []string `json:"allowed_https_domains,omitempty" doc:"Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering." example:"www.google.com"`
 	AllowedPorts        []int    `json:"allowed_ports,omitempty" doc:"Destination ports allowed (tcp and udp). Empty: no port filtering." minimum:"1" maximum:"65535"`
+	Observe             bool     `json:"observe,omitempty" doc:"Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only."`
 }
 
 // PolicyObject is one container's policy as held by one config source.
@@ -21,6 +22,7 @@ type PolicyObject struct {
 	Name                string   `json:"name" doc:"Container name; the policy's stable ID."`
 	AllowedHTTPSDomains []string `json:"allowed_https_domains"`
 	AllowedPorts        []int    `json:"allowed_ports"`
+	Observe             bool     `json:"observe" doc:"The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."`
 	Origin              string   `json:"origin" enum:"docker,file,api,ui" doc:"Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."`
 	Ref                 string   `json:"ref,omitempty" doc:"Where the source keeps it: a file path or a container ID."`
 	Error               string   `json:"error,omitempty" doc:"Why the policy cannot be applied (only Docker labels can hold an invalid policy)."`
@@ -50,6 +52,7 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 			Name:                e.Name,
 			AllowedHTTPSDomains: append([]string{}, e.Domains...),
 			AllowedPorts:        append([]int{}, e.Ports...),
+			Observe:             e.Observe,
 			Origin:              string(e.Origin),
 			Ref:                 e.Ref,
 			Error:               e.Error,
@@ -190,7 +193,7 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 }
 
 func object(name string, s PolicySpec) configsrc.Object {
-	return configsrc.Object{Name: name, Domains: s.AllowedHTTPSDomains, Ports: s.AllowedPorts}
+	return configsrc.Object{Name: name, Domains: s.AllowedHTTPSDomains, Ports: s.AllowedPorts, Observe: s.Observe}
 }
 
 func writeError(err error) error {

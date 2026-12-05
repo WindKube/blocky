@@ -190,6 +190,20 @@ func TestDashboard(t *testing.T) {
 		must(t, expectPW.Locator(rows.Filter(pw.LocatorFilterOptions{HasNotText: blocked})).ToHaveCount(0))
 	})
 
+	t.Run("policy controls of a label-owned container", func(t *testing.T) {
+		goTo(t, page, d.URL+"/traffic")
+		ctl := webRows.Locator(".pctl[data-target='domain:" + blocked + "']").First()
+		must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "blocked"))
+		allow := ctl.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "allow " + blocked + " for " + web.Name, Exact: pw.Bool(true)})
+		must(t, expectPW.Locator(allow).ToHaveAttribute("aria-disabled", "true"))
+		must(t, expectPW.Locator(allow).ToHaveAttribute("title", regexp.MustCompile("labels on container")))
+		must(t, allow.Click(pw.LocatorClickOptions{Force: pw.Bool(true)}))
+		must(t, expectPW.Locator(page.Locator("#policy-toast")).ToBeEmpty())
+		goTo(t, page, d.URL+"/")
+		must(t, expectPW.Locator(webRows).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#flow-rows .pctl")).ToHaveCount(0))
+	})
+
 	t.Run("dns", func(t *testing.T) {
 		goTo(t, page, d.URL+"/dns")
 		must(t, expectPW.Locator(rows).Not().ToHaveCount(0))

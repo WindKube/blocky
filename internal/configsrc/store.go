@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -215,17 +216,7 @@ func (s *Store) Delete(ctx context.Context, actor Origin, name string) error {
 		return err
 	}
 	s.mu.Lock()
-	owner, err := s.editable(actor, name)
-	var w Writer
-	if err == nil {
-		w, err = s.writer(owner)
-	}
-	if err == nil {
-		err = w.Delete(ctx, name)
-	}
-	if err == nil {
-		err = s.reloadLocked(ctx, w)
-	}
+	err := s.deleteLocked(ctx, actor, name)
 	s.mu.Unlock()
 	if err == nil {
 		s.notify()
@@ -233,11 +224,76 @@ func (s *Store) Delete(ctx context.Context, actor Origin, name string) error {
 	return err
 }
 
+func (s *Store) deleteLocked(ctx context.Context, actor Origin, name string) error {
+	owner, err := s.editable(actor, name)
+	if err != nil {
+		return err
+	}
+	w, err := s.writer(owner)
+	if err != nil {
+		return err
+	}
+	if err := w.Delete(ctx, name); err != nil {
+		return err
+	}
+	return s.reloadLocked(ctx, w)
+}
+
+// Edit replaces the policy in effect for name with fn's result, reading and
+// writing under one lock so concurrent edits are not lost. fn gets found
+// false when no source defines name, and returns nil to delete the policy.
+// A policy in effect that actor may not edit is a ReadOnlyError even when
+// actor holds a shadowed copy, so an edit never lands where it can't apply.
+// It returns the policy in effect afterwards.
+func (s *Store) Edit(ctx context.Context, actor Origin, name string,
+	fn func(cur Object, found bool) (*Object, error)) (after Object, found bool, err error) {
+	if _, err := s.writer(actor); err != nil {
+		return Object{}, false, err
+	}
+	changed := false
+	s.mu.Lock()
+	defer func() {
+		s.mu.Unlock()
+		if changed {
+			s.notify()
+		}
+	}()
+	cur, found := s.Resolve(name)
+	if found && !s.CanEdit(actor, cur.Origin) {
+		return cur, true, &ReadOnlyError{Name: name, Owner: cur.Origin, Ref: cur.Ref,
+			Locked: cur.Origin == OriginAPI && s.lockAPI}
+	}
+	next, err := fn(cur, found)
+	switch {
+	case err != nil:
+		return cur, found, err
+	case next == nil && found:
+		err = s.deleteLocked(ctx, actor, name)
+	case next == nil, found && cur.SameRules(*next):
+		return cur, found, nil
+	default:
+		next.Name = name
+		_, err = s.putLocked(ctx, actor, *next, true, true)
+	}
+	if err != nil {
+		return cur, found, err
+	}
+	changed = true
+	after, found = s.Resolve(name)
+	return after, found, nil
+}
+
+// Unsubscribe stops notifications on a channel from Subscribe.
+func (s *Store) Unsubscribe(ch <-chan struct{}) {
+	s.subsMu.Lock()
+	defer s.subsMu.Unlock()
+	s.subs = slices.DeleteFunc(s.subs, func(c chan struct{}) bool { return c == ch })
+}
+
 func (s *Store) put(ctx context.Context, actor Origin, o Object, create, update bool) (created bool, err error) {
 	if _, err := s.writer(actor); err != nil {
 		return false, err
 	}
-	o.Name = strings.TrimSpace(o.Name)
 	s.mu.Lock()
 	defer func() {
 		s.mu.Unlock()
@@ -245,6 +301,11 @@ func (s *Store) put(ctx context.Context, actor Origin, o Object, create, update 
 			s.notify()
 		}
 	}()
+	return s.putLocked(ctx, actor, o, create, update)
+}
+
+func (s *Store) putLocked(ctx context.Context, actor Origin, o Object, create, update bool) (created bool, err error) {
+	o.Name = strings.TrimSpace(o.Name)
 	owner, err := s.editable(actor, o.Name)
 	switch {
 	case err == nil && !update:
