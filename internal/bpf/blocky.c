@@ -3,11 +3,16 @@
 // blocky BPF program — TC clsact egress filter for per-container SNI policy.
 //
 // Map design (storing names as VALUES, not embedded in KEYS, keeps loops simple):
-//   policy_meta[ifindex]              = {mode, n_exact, n_suffix}    HASH 4096
-//   policy_exact[{ifindex, idx}]      = {len, name[253]}              HASH 4096*16
-//   policy_suffix[{ifindex, idx}]     = {len, name[253]}              HASH 4096*16
-//   ct[{ifindex,sip,sport,dip,dport,proto}] = {verdict, last_seen}    LRU_HASH 16384
+//   policy_meta[ifindex]              = {mode, n_exact, n_suffix, n_ports, observe, gen}
+//   policy_exact[{gen, idx}]          = {len, name}
+//   policy_suffix[{gen, idx}]         = {len, name}
+//   policy_ports[{gen, port}]         = 1
+//   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict, last_seen}  LRU_HASH 16384
 //   events                                                            RINGBUF 256 KiB
+//
+// Userspace writes a new policy under a fresh gen, flips policy_meta[ifindex]
+// (one element update), then deletes the old gen. A packet therefore sees
+// either the old or the new policy, and ct entries of the old gen miss.
 
 #include "headers/vmlinux.h"
 #include <bpf/bpf_helpers.h>
@@ -22,6 +27,7 @@
 
 #define MODE_PASS 0
 #define MODE_DENY 1
+#define MODE_QUARANTINE 2   /* policy could not be applied: drop all IPv4 */
 
 #define MAX_RULES        8
 #define MAX_PORTS        16
@@ -48,6 +54,7 @@
 #define REASON_CT_DENIED          7
 #define REASON_PORT_ALLOWED       8
 #define REASON_PORT_BLOCKED       9
+#define REASON_QUARANTINED        10
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -58,16 +65,17 @@ struct policy_meta_t {
     __u8 n_ports;   /* 0 = legacy mode (DNS+443 hardcoded); >0 = port allowlist */
     __u8 observe;   /* 1 = observe-only: emit but never drop */
     __u8 _pad[3];
+    __u32 gen;
 };
 
 struct port_key_t {
-    __u32 ifindex;
+    __u32 gen;
     __u16 port;
     __u16 _pad;
 };
 
 struct rule_key_t {
-    __u32 ifindex;
+    __u32 gen;
     __u8  idx;
     __u8  _pad[3];
 };
@@ -80,6 +88,7 @@ struct rule_val_t {
 
 struct ct_key_t {
     __u32 ifindex;
+    __u32 gen;
     __u32 sip;
     __u32 dip;
     __u16 sport;
@@ -125,6 +134,7 @@ struct {
     __type(key, __u32);
     __type(value, struct policy_meta_t);
     __uint(max_entries, 4096);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_meta SEC(".maps");
 
 struct {
@@ -132,6 +142,7 @@ struct {
     __type(key, struct rule_key_t);
     __type(value, struct rule_val_t);
     __uint(max_entries, 4096 * MAX_RULES);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_exact SEC(".maps");
 
 struct {
@@ -139,15 +150,17 @@ struct {
     __type(key, struct rule_key_t);
     __type(value, struct rule_val_t);
     __uint(max_entries, 4096 * MAX_RULES);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_suffix SEC(".maps");
 
-/* Port allowlist membership: presence of key {ifindex, port} ⇒ allowed.
+/* Port allowlist membership: presence of key {gen, port} ⇒ allowed.
  * policy_meta.n_ports == 0 means "no port filter, apply legacy DNS/443 mode". */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __type(key, struct port_key_t);
     __type(value, __u8);
     __uint(max_entries, 4096 * MAX_PORTS);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_ports SEC(".maps");
 
 struct {
@@ -574,7 +587,7 @@ static __always_inline int suffix_match(const char *sni, __u32 sni_len,
 struct match_ctx_t {
     char     sni[NAME_BUF_LEN];
     __u32    sni_len;
-    __u32    ifindex;
+    __u32    gen;
     __u8     kind;     /* 0 = exact, 1 = suffix */
     __u8     found;
 };
@@ -582,8 +595,8 @@ struct match_ctx_t {
 static long match_cb(__u32 index, struct match_ctx_t *ctx)
 {
     struct rule_key_t k = {};
-    k.ifindex = ctx->ifindex;
-    k.idx     = (__u8)index;
+    k.gen = ctx->gen;
+    k.idx = (__u8)index;
 
     struct rule_val_t *v;
     if (ctx->kind == 0) {
@@ -602,12 +615,11 @@ static long match_cb(__u32 index, struct match_ctx_t *ctx)
     return 0;
 }
 
-static __always_inline int match_policy(__u32 ifindex,
-                                        const struct policy_meta_t *m,
+static __always_inline int match_policy(const struct policy_meta_t *m,
                                         const char *sni, __u8 sni_len)
 {
     struct match_ctx_t ctx = {};
-    ctx.ifindex = ifindex;
+    ctx.gen = m->gen;
     ctx.sni_len = sni_len;
     __u32 n = sni_len > NAME_BUF_LEN ? NAME_BUF_LEN : sni_len;
     for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
@@ -641,10 +653,13 @@ int blocky_egress(struct __sk_buff *skb)
 {
     __u32 ifindex = skb->ifindex;
 
-    struct policy_meta_t *m = bpf_map_lookup_elem(&policy_meta, &ifindex);
-    if (!m || m->mode == MODE_PASS) {
+    struct policy_meta_t *mp = bpf_map_lookup_elem(&policy_meta, &ifindex);
+    if (!mp || mp->mode == MODE_PASS) {
         return TC_ACT_OK;
     }
+    /* One snapshot so gen and the counts always belong to the same write. */
+    struct policy_meta_t meta = *mp;
+    const struct policy_meta_t *m = &meta;
 
     /* Reload packet pointers AFTER any helper call: the verifier invalidates
      * pkt-typed registers across helpers. */
@@ -690,7 +705,7 @@ int blocky_egress(struct __sk_buff *skb)
      * queries often reuse the same 5-tuple. */
     int is_dns_query = (proto == IPPROTO_UDP && dport == 53);
     struct ct_key_t ck = {
-        .ifindex = ifindex, .sip = sip, .dip = dip,
+        .ifindex = ifindex, .gen = m->gen, .sip = sip, .dip = dip,
         .sport = sport, .dport = dport, .proto = proto,
     };
     if (!is_dns_query) {
@@ -701,12 +716,19 @@ int blocky_egress(struct __sk_buff *skb)
         }
     }
 
+    if (m->mode == MODE_QUARANTINE) {
+        emit(ifindex, sip, dip, sport, dport, proto,
+             VERDICT_DENY, REASON_QUARANTINED, 0, 0);
+        if (!is_dns_query) ct_put(&ck, VERDICT_DENY);
+        return TC_ACT_SHOT;
+    }
+
     /* Port gate. n_ports == 0 keeps the legacy hard-coded DNS/443 path
      * (backwards compatible with single-label deployments). In observe mode
      * every otherwise-blocked decision becomes an emit-and-allow so the
      * operator can see what the container is doing without breaking it. */
     if (m->n_ports > 0) {
-        struct port_key_t pk = { .ifindex = ifindex, .port = dport };
+        struct port_key_t pk = { .gen = m->gen, .port = dport };
         if (!bpf_map_lookup_elem(&policy_ports, &pk)) {
             if (m->observe) {
                 emit(ifindex, sip, dip, sport, dport, proto,
@@ -786,7 +808,7 @@ int blocky_egress(struct __sk_buff *skb)
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
-        if (match_policy(ifindex, m, sni_buf, sni_len)) {
+        if (match_policy(m, sni_buf, sni_len)) {
             ct_put(&ck, VERDICT_ALLOW);
             emit(ifindex, sip, dip, sport, dport, proto,
                  VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf, sni_len);

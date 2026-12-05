@@ -172,7 +172,7 @@ func statusBadge(s string) string {
 	switch {
 	case s == "active":
 		return "is-allow"
-	case strings.HasPrefix(s, "failed"):
+	case strings.HasPrefix(s, "failed"), strings.HasPrefix(s, "quarantined"):
 		return "is-block"
 	}
 	return "is-muted"

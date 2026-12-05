@@ -1,0 +1,309 @@
+package bpf
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+
+	"blocky/internal/types"
+	"github.com/cilium/ebpf"
+	"github.com/rs/zerolog"
+)
+
+// fakeMaps mimics the four policy maps. After every successful mutation it
+// calls check, which plays the BPF program reading the maps at that instant.
+type fakeMaps struct {
+	meta, exact, suffix, ports *fakeMap
+	check                      func()
+	fail                       func(m, op string, key any) error
+}
+
+type fakeMap struct {
+	name string
+	fm   *fakeMaps
+	data map[any]any
+}
+
+func newFakeMaps() *fakeMaps {
+	f := &fakeMaps{}
+	mk := func(n string) *fakeMap { return &fakeMap{name: n, fm: f, data: map[any]any{}} }
+	f.meta, f.exact, f.suffix, f.ports = mk("meta"), mk("exact"), mk("suffix"), mk("ports")
+	return f
+}
+
+func deref(v any) any { return reflect.ValueOf(v).Elem().Interface() }
+
+func (m *fakeMap) Update(key, value any, _ ebpf.MapUpdateFlags) error {
+	k := deref(key)
+	if m.fm.fail != nil {
+		if err := m.fm.fail(m.name, "update", k); err != nil {
+			return err
+		}
+	}
+	m.data[k] = deref(value)
+	if m.fm.check != nil {
+		m.fm.check()
+	}
+	return nil
+}
+
+func (m *fakeMap) Delete(key any) error {
+	k := deref(key)
+	if m.fm.fail != nil {
+		if err := m.fm.fail(m.name, "delete", k); err != nil {
+			return err
+		}
+	}
+	if _, ok := m.data[k]; !ok {
+		return ebpf.ErrKeyNotExist
+	}
+	delete(m.data, k)
+	if m.fm.check != nil {
+		m.fm.check()
+	}
+	return nil
+}
+
+func (f *fakeMaps) table() *policyTable {
+	return newPolicyTable(zerolog.Nop(), f.meta, f.exact, f.suffix, f.ports)
+}
+
+// visible is what the BPF program would enforce for ifindex right now, or an
+// error if policy_meta points at entries that are missing.
+func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
+	mv, ok := f.meta.data[ifindex]
+	if !ok {
+		return nil, nil
+	}
+	meta := mv.(blockyBPFPolicyMetaT)
+	p := &types.Policy{Observe: meta.Observe == 1}
+	read := func(m *fakeMap, n uint8) ([]string, error) {
+		var out []string
+		for i := uint8(0); i < n; i++ {
+			v, ok := m.data[blockyBPFRuleKeyT{Gen: meta.Gen, Idx: i}]
+			if !ok {
+				return nil, fmt.Errorf("%s gen %d idx %d missing", m.name, meta.Gen, i)
+			}
+			rv := v.(blockyBPFRuleValT)
+			b := make([]byte, rv.Len)
+			for j := range b {
+				b[j] = byte(rv.Name[j])
+			}
+			out = append(out, string(b))
+		}
+		return out, nil
+	}
+	var err error
+	if p.Exact, err = read(f.exact, meta.N_exact); err != nil {
+		return nil, err
+	}
+	if p.Suffix, err = read(f.suffix, meta.N_suffix); err != nil {
+		return nil, err
+	}
+	for k := range f.ports.data {
+		if pk := k.(blockyBPFPortKeyT); pk.Gen == meta.Gen {
+			p.Ports = append(p.Ports, pk.Port)
+		}
+	}
+	slices.Sort(p.Ports)
+	if len(p.Ports) != int(meta.N_ports) {
+		return nil, fmt.Errorf("gen %d has %d ports, meta says %d", meta.Gen, len(p.Ports), meta.N_ports)
+	}
+	return p, nil
+}
+
+func (f *fakeMaps) entries() int {
+	return len(f.exact.data) + len(f.suffix.data) + len(f.ports.data)
+}
+
+func samePolicy(a, b *types.Policy) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return slices.Equal(a.Exact, b.Exact) && slices.Equal(a.Suffix, b.Suffix) &&
+		slices.Equal(a.Ports, b.Ports) && a.Observe == b.Observe
+}
+
+func TestPolicySwapIsAtomic(t *testing.T) {
+	const ifx = 7
+	steps := []types.Policy{
+		{Exact: []string{"a.example.com", "b.example.com", "c.example.com"}, Ports: []uint16{53, 443, 8080}},
+		{Exact: []string{"d.example.com"}, Ports: []uint16{443}},
+		{Exact: []string{"a.example.com", "b.example.com"}, Suffix: []string{"*.x.io"}, Ports: []uint16{53, 443}},
+		{Observe: true},
+		{Exact: []string{"e.example.com"}},
+	}
+	f := newFakeMaps()
+	tbl := f.table()
+	var before *types.Policy
+	for i := range steps {
+		want := &steps[i]
+		ops := 0
+		f.check = func() {
+			ops++
+			got, err := f.visible(ifx)
+			if err != nil {
+				t.Fatalf("step %d op %d: torn policy: %v", i, ops, err)
+			}
+			if !samePolicy(got, before) && !samePolicy(got, want) {
+				t.Fatalf("step %d op %d: program sees %+v, want old %+v or new %+v", i, ops, got, before, want)
+			}
+		}
+		if err := tbl.write(ifx, *want, false); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		f.check = nil
+		got, _ := f.visible(ifx)
+		if !samePolicy(got, want) {
+			t.Fatalf("step %d: live %+v, want %+v", i, got, want)
+		}
+		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports); f.entries() != n {
+			t.Fatalf("step %d: %d entries in maps, want %d (old generation leaked)", i, f.entries(), n)
+		}
+		before = want
+	}
+}
+
+func TestPolicyFailedWriteKeepsPrevious(t *testing.T) {
+	const ifx = 3
+	old := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443}}
+	next := types.Policy{Exact: []string{"b.example.com", "c.example.com"}, Ports: []uint16{53, 443}}
+	boom := errors.New("map full")
+
+	for _, failAt := range []string{"exact", "ports", "meta"} {
+		t.Run(failAt, func(t *testing.T) {
+			f := newFakeMaps()
+			tbl := f.table()
+			if err := tbl.write(ifx, old, false); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			f.fail = func(m, op string, _ any) error {
+				if m == failAt && op == "update" {
+					if n++; n == 2 || m == "meta" {
+						return boom
+					}
+				}
+				return nil
+			}
+			if err := tbl.write(ifx, next, false); !errors.Is(err, boom) {
+				t.Fatalf("write error = %v, want %v", err, boom)
+			}
+			got, err := f.visible(ifx)
+			if err != nil || !samePolicy(got, &old) {
+				t.Fatalf("live policy %+v (%v), want previous %+v", got, err, old)
+			}
+			if f.entries() != 2 {
+				t.Fatalf("%d entries in maps, want 2: failed generation not cleaned up", f.entries())
+			}
+
+			f.fail = nil
+			if err := tbl.write(ifx, next, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := f.visible(ifx); !samePolicy(got, &next) {
+				t.Fatalf("retry: live %+v, want %+v", got, next)
+			}
+			if f.entries() != 4 {
+				t.Fatalf("retry: %d entries, want 4", f.entries())
+			}
+		})
+	}
+}
+
+func TestPolicyGenerationsNeverReused(t *testing.T) {
+	f := newFakeMaps()
+	tbl := f.table()
+	p := types.Policy{Exact: []string{"a.example.com"}}
+	seen := map[uint32]bool{}
+	gen := func(ifx uint32) uint32 { return f.meta.data[ifx].(blockyBPFPolicyMetaT).Gen }
+	for _, ifx := range []uint32{5, 5, 6, 5} {
+		if err := tbl.write(ifx, p, false); err != nil {
+			t.Fatal(err)
+		}
+		g := gen(ifx)
+		if g == 0 || seen[g] {
+			t.Fatalf("gen %d reused or zero", g)
+		}
+		seen[g] = true
+		if err := tbl.clear(ifx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.entries() != 0 || len(f.meta.data) != 0 {
+		t.Fatalf("maps not empty after clear: %d rules, %d meta", f.entries(), len(f.meta.data))
+	}
+}
+
+func TestPolicyClearRemovesMetaFirst(t *testing.T) {
+	const ifx = 9
+	f := newFakeMaps()
+	tbl := f.table()
+	if err := tbl.write(ifx, types.Policy{Exact: []string{"a.example.com", "b.example.com"}, Ports: []uint16{443}}, false); err != nil {
+		t.Fatal(err)
+	}
+	f.check = func() {
+		if _, err := f.visible(ifx); err != nil {
+			t.Fatalf("torn policy during clear: %v", err)
+		}
+	}
+	if err := tbl.clear(ifx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.clear(ifx); err != nil {
+		t.Fatalf("second clear: %v", err)
+	}
+}
+
+func TestPolicyQuarantine(t *testing.T) {
+	const ifx = 4
+	f := newFakeMaps()
+	tbl := f.table()
+	if err := tbl.write(ifx, types.Policy{Exact: []string{"a.example.com"}, Observe: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	meta := f.meta.data[uint32(ifx)].(blockyBPFPolicyMetaT)
+	if meta.Mode != modeQuarantine || meta.Observe != 0 || meta.N_exact != 0 || meta.N_ports != 0 {
+		t.Fatalf("quarantine meta = %+v", meta)
+	}
+	if f.entries() != 0 {
+		t.Fatalf("quarantine wrote %d rule entries", f.entries())
+	}
+}
+
+func TestBuildMeta(t *testing.T) {
+	cases := []struct {
+		name    string
+		p       types.Policy
+		mode    uint8
+		observe uint8
+	}{
+		{"rules", types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443}}, modeDeny, 0},
+		{"observe", types.Policy{Observe: true}, modeDeny, 1},
+		{"inactive", types.Policy{}, modePass, 0},
+	}
+	for _, c := range cases {
+		m := buildMeta(c.p, false, 42)
+		if m.Mode != c.mode || m.Observe != c.observe || m.Gen != 42 ||
+			int(m.N_exact) != len(c.p.Exact) || int(m.N_ports) != len(c.p.Ports) {
+			t.Errorf("%s: buildMeta = %+v", c.name, m)
+		}
+	}
+}
+
+func TestPolicyTooManyRulesTouchesNothing(t *testing.T) {
+	f := newFakeMaps()
+	tbl := f.table()
+	ports := make([]uint16, 17)
+	for i := range ports {
+		ports[i] = uint16(1000 + i)
+	}
+	if err := tbl.write(1, types.Policy{Ports: ports}, false); err == nil {
+		t.Fatal("want error for 17 ports")
+	}
+	if f.entries() != 0 || len(f.meta.data) != 0 {
+		t.Fatal("rejected policy touched the maps")
+	}
+}

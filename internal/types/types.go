@@ -29,6 +29,7 @@ const (
 	ReasonCTDenied         Reason = "ct-denied"
 	ReasonPortAllowed      Reason = "port-allowed"
 	ReasonPortBlocked      Reason = "port-blocked"
+	ReasonQuarantined      Reason = "quarantined"
 )
 
 // Policy is the compiled allowlist for one container.
@@ -72,7 +73,7 @@ type Container struct {
 	Policy    Policy    `json:"policy"`
 	Origin    string    `json:"origin,omitempty"` // config source the policy came from
 	Ifindex   int       `json:"ifindex"`
-	Status    string    `json:"status"` // active|failed|skipped
+	Status    string    `json:"status"` // active|quarantined|failed|skipped
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
