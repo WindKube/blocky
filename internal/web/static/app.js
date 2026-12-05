@@ -34,6 +34,21 @@ window.__blockyTogglePause = function () {
         btn.setAttribute('aria-pressed', window.__blockyPaused ? 'true' : 'false');
     }
 };
+// A blur fires "change" on the filter form even when nothing changed. Sending
+// the same filter again would clear and replay the table, taking a row button
+// away between mousedown and mouseup, so drop it.
+var lastFilter = null;
+document.addEventListener('htmx:wsConfigSend', function (e) {
+    var f = JSON.stringify(e.detail.parameters);
+    if (f === lastFilter) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+    }
+    lastFilter = f;
+});
+document.addEventListener('htmx:wsOpen', function () { lastFilter = null; });
+
 // Rows arriving while the pointer is over a table with policy buttons are
 // held and inserted once it leaves, so a button never moves under the cursor
 // and a click can't land on another row's allow/block.

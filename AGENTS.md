@@ -94,7 +94,8 @@
 - Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match), but only controls whose state changed: the store notifies on every Docker event (label resync), and a button replaced between mousedown and mouseup gets no click. Pause drops only messages starting with `<tbody`.
 - htmx-driven writes answer 200 with an error toast: htmx doesn't swap 4xx, and Chrome logs a 4xx as a console error, which the e2e `watch` reports.
 - Unavailable controls use `aria-disabled` (a `disabled` button shows no tooltip). Playwright treats `aria-disabled="true"` as disabled, so clicking one needs `Force`.
-- While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state): rows prepended under the cursor made clicks, Playwright's included, land on another row's button.
+- While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state), so a row prepended under the cursor can't put another row's button there.
+- The filter form fires `change` on blur even when nothing changed, and each `ws-send` clears and replays the table. app.js drops a send identical to the last one; without that, clicking a row button right after typing a filter removes the button between mousedown and mouseup and the click is lost (no dialog, no request).
 - Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
 
 ## Reconciler (`internal/reconciler`)
