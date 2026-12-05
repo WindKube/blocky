@@ -91,7 +91,7 @@
 - WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
 - `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).
 - Observe-mode flows are all emitted as `allow` (`sni-allowed`/`port-allowed`); "would block" is computed from `Object.Passes`, never read from the event.
-- Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match). Pause drops only messages starting with `<tbody`.
+- Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match), but only controls whose state changed: the store notifies on every Docker event (label resync), and a button replaced between mousedown and mouseup gets no click. Pause drops only messages starting with `<tbody`.
 - htmx-driven writes answer 200 with an error toast: htmx doesn't swap 4xx, and Chrome logs a 4xx as a console error, which the e2e `watch` reports.
 - Unavailable controls use `aria-disabled` (a `disabled` button shows no tooltip). Playwright treats `aria-disabled="true"` as disabled, so clicking one needs `Force`.
 - While the pointer is over a table with policy controls, app.js holds incoming rows (inserted on `mouseout`, taking the current control state): rows prepended under the cursor made clicks, Playwright's included, land on another row's button.

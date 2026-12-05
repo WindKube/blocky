@@ -15,6 +15,7 @@ import (
 	"blocky/internal/docker"
 	"blocky/internal/tap"
 	"blocky/internal/types"
+	"blocky/internal/web/views/components"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/rs/zerolog"
@@ -203,6 +204,11 @@ func TestWSPushesPolicyControls(t *testing.T) {
 	if row := read(); !strings.Contains(row, key) || !strings.Contains(row, `data-state="blocked"`) {
 		t.Fatalf("row: %s", row)
 	}
+	// A store change that leaves the control as it is sends nothing.
+	if err := store.Create(context.Background(), configsrc.OriginUI, configsrc.Object{Name: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
 	if _, _, err := store.Edit(context.Background(), configsrc.OriginUI, "web", func(o configsrc.Object, _ bool) (*configsrc.Object, error) {
 		o, err := o.Allow(configsrc.Target{Domain: "b.test"})
 		return &o, err
@@ -217,10 +223,11 @@ func TestWSPushesPolicyControls(t *testing.T) {
 
 func TestCtlSetKeepsRecentlySent(t *testing.T) {
 	s := newCtlSet(2)
-	s.add("a", "web", configsrc.Target{Port: 1})
-	s.add("b", "web", configsrc.Target{Port: 2})
-	s.add("a", "web", configsrc.Target{Port: 1})
-	s.add("c", "web", configsrc.Target{Port: 3})
+	add := func(k string) { s.add(components.PolicyCtl{Key: k}, "web", configsrc.Target{Port: 1}) }
+	add("a")
+	add("b")
+	add("a")
+	add("c")
 	if !slices.Equal(s.order, []string{"a", "c"}) || len(s.m) != 2 {
 		t.Fatalf("order %v, map %v", s.order, s.m)
 	}

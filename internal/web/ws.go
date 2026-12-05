@@ -77,7 +77,7 @@ func (h *Handler) WS(c *gin.Context) {
 			for _, t := range flowTargets(ev) {
 				pc := h.policyCtl(ev.ContainerName, t)
 				row = append(row, pc)
-				ctls.add(pc.Key, ev.ContainerName, t)
+				ctls.add(pc, ev.ContainerName, t)
 			}
 		}
 		if err := components.FlowRow(ev, withPolicy, row).Render(ctx, &buf); err != nil {
@@ -90,7 +90,12 @@ func (h *Handler) WS(c *gin.Context) {
 		buf.Reset()
 		for _, k := range ctls.order {
 			e := ctls.m[k]
-			if err := components.PolicyCtlUpdate(h.policyCtl(e.container, e.target)).Render(ctx, &buf); err != nil {
+			cur := h.policyCtl(e.container, e.target)
+			if cur == e.sent {
+				continue
+			}
+			e.sent = cur
+			if err := components.PolicyCtlUpdate(cur).Render(ctx, &buf); err != nil {
 				return err
 			}
 		}
@@ -176,28 +181,35 @@ func (h *Handler) readFilterMessages(ctx context.Context, cancel context.CancelF
 	}
 }
 
+// ctlEntry is a control sent on a connection. Only a change from sent is
+// pushed: the store notifies on every Docker event, and replacing a button
+// between mousedown and mouseup swallows the click.
 type ctlEntry struct {
 	container string
 	target    configsrc.Target
+	sent      components.PolicyCtl
 }
 
 // ctlSet remembers the controls sent on a connection, least recently sent
 // first, dropping the oldest beyond max (the browser trims old rows too).
 type ctlSet struct {
 	max   int
-	m     map[string]ctlEntry
+	m     map[string]*ctlEntry
 	order []string
 }
 
-func newCtlSet(max int) *ctlSet { return &ctlSet{max: max, m: map[string]ctlEntry{}} }
+func newCtlSet(max int) *ctlSet { return &ctlSet{max: max, m: map[string]*ctlEntry{}} }
 
-func (s *ctlSet) add(key, container string, t configsrc.Target) {
+// add records a control rendered in a row. A known key keeps its sent state,
+// so copies rendered before a change still get the update.
+func (s *ctlSet) add(pc components.PolicyCtl, container string, t configsrc.Target) {
+	key := pc.Key
 	if _, ok := s.m[key]; ok {
 		i := slices.Index(s.order, key)
 		s.order = append(slices.Delete(s.order, i, i+1), key)
 		return
 	}
-	s.m[key] = ctlEntry{container, t}
+	s.m[key] = &ctlEntry{container, t, pc}
 	s.order = append(s.order, key)
 	if len(s.order) > s.max {
 		delete(s.m, s.order[0])
@@ -206,6 +218,6 @@ func (s *ctlSet) add(key, container string, t configsrc.Target) {
 }
 
 func (s *ctlSet) reset() {
-	s.m = map[string]ctlEntry{}
+	s.m = map[string]*ctlEntry{}
 	s.order = nil
 }

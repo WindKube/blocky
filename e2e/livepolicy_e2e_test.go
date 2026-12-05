@@ -47,24 +47,12 @@ func TestAllowBlockFromLiveTraffic(t *testing.T) {
 			mu.Lock()
 			t.Logf("dialogs: %q", dialogs)
 			mu.Unlock()
-			trace, _ := page.Evaluate("() => window.__trace")
-			t.Logf("page trace: %v", trace)
 			problems.mu.Lock()
 			t.Logf("page problems: %q", problems.list)
 			problems.mu.Unlock()
 		}
 	})
 	goTo(t, page, d.URL+"/traffic")
-	_, err := page.Evaluate(`() => {
-		window.__trace = [];
-		const log = s => window.__trace.push(s);
-		document.addEventListener('click', e => log('click ' + e.target.outerHTML.slice(0, 160)), true);
-		for (const n of ['htmx:confirm', 'htmx:beforeRequest', 'htmx:afterRequest', 'htmx:sendError', 'htmx:responseError', 'htmx:swapError'])
-			document.addEventListener(n, e => log(n + ' ' + (e.detail.xhr ? e.detail.xhr.status : '')));
-		const c = window.confirm;
-		window.confirm = q => { log('confirm'); const r = c(q); log('confirm -> ' + r); return r; };
-	}`)
-	must(t, err)
 	must(t, page.GetByLabel("Container", pw.PageGetByLabelOptions{Exact: pw.Bool(true)}).Fill(c.Name))
 
 	ctl := page.Locator("#flow-rows .pctl[data-target='domain:" + blocked + "']").First()
