@@ -63,15 +63,16 @@ func hostVeths(pid int) ([]int, error) {
 	}
 	defer func() { _ = netns.Set(host) }()
 
-	// The id this namespace knows the host namespace by; a veth whose peer
-	// is in the host carries it as its link netnsid.
-	hostID, err := netlink.GetNetNsIdByFd(int(host))
-	if err != nil {
-		return nil, fmt.Errorf("host netnsid: %w", err)
-	}
 	links, err := netlink.LinkList()
 	if err != nil {
 		return nil, fmt.Errorf("list links: %w", err)
+	}
+	// The id this namespace knows the host namespace by; a veth whose peer
+	// is in the host carries it as its link netnsid. Read it after the link
+	// dump, which is what allocates it.
+	hostID, err := netlink.GetNetNsIdByFd(int(host))
+	if err != nil {
+		return nil, fmt.Errorf("host netnsid: %w", err)
 	}
 	var out []int
 	for _, l := range links {
