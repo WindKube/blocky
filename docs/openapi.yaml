@@ -371,6 +371,12 @@ components:
           type:
             - array
             - "null"
+        resolvers:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         suffix:
           items:
             type: string

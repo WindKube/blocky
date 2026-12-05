@@ -130,9 +130,16 @@ blocky is concerned.
 | `allowed-https-domains` | `allowed-ports` | Behaviour                                                                                                                        |
 | ----------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | absent                  | absent          | **Observe-only.** BPF attached, every flow allowed, every flow emitted. Use this to see what a container does before locking it down. |
-| set                     | absent          | **Legacy mode.** DNS (udp+tcp/53) exempt; tcp/443 must match SNI; everything else dropped.                                       |
+| set                     | absent          | **Legacy mode.** DNS (udp+tcp/53) to the container's resolvers exempt; tcp/443 must match SNI; everything else dropped.          |
 | absent                  | set             | **Port-only mode.** Port in list ⇒ allowed (any payload); not in list ⇒ dropped. No SNI parsing.                                 |
 | set                     | set             | Port allow-list gates first. On tcp/443, SNI must also match. Other allowed ports pass without L7 inspection.                    |
+
+In legacy mode, port 53 is allowed only to the container's own DNS servers,
+read from its `/etc/resolv.conf` when blocky first sees it and remembered in
+`$BLOCKY_DATA_DIR` until the container is removed (for Docker's
+embedded DNS at `127.0.0.11`, the upstreams on its `# ExtServers:` line,
+written by Docker 25+). Port 53 to anything else is dropped with reason
+`dns-blocked`. With `allowed-ports`, listing 53 still allows it to any IP.
 
 Rules are IPv4-only. Except in observe-only mode, a container's IPv6 traffic
 (and anything else that is neither IPv4 nor ARP) is dropped; IPv6 TCP/UDP

@@ -31,6 +31,7 @@ const (
 	ReasonPortBlocked      Reason = "port-blocked"
 	ReasonQuarantined      Reason = "quarantined"
 	ReasonIPv6Blocked      Reason = "ipv6-blocked"
+	ReasonDNSBlocked       Reason = "dns-blocked"
 )
 
 // Policy is the compiled allowlist for one container.
@@ -50,6 +51,9 @@ type Policy struct {
 	Suffix  []string `json:"suffix"`
 	Ports   []uint16 `json:"ports,omitempty"`
 	Observe bool     `json:"observe,omitempty"`
+	// Resolvers are the IPv4 DNS servers the container may query when no
+	// port list is set. Filled in from the container's resolv.conf.
+	Resolvers []string `json:"resolvers,omitempty"`
 }
 
 // HasRules reports whether the policy has any allow entries (Exact/Suffix/

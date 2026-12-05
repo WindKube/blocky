@@ -15,6 +15,9 @@ const StateFile = "reconciler-state.json"
 type state struct {
 	// Paused lists containers blocky paused itself; only these are unpaused.
 	Paused []string `json:"paused"`
+	// Resolvers are the DNS servers first read for each container, kept until
+	// it is destroyed: the file inside the container is writable by it.
+	Resolvers map[string][]string `json:"resolvers,omitempty"`
 }
 
 func loadState(path string) (state, error) {

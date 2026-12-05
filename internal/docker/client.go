@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -116,6 +117,9 @@ func (s *sdkClient) Inspect(ctx context.Context, id string) (Container, error) {
 		NetworkMode: networkMode,
 	}, nil
 }
+
+// IsNotFound reports whether err says the container does not exist.
+func IsNotFound(err error) bool { return cerrdefs.IsNotFound(err) }
 
 func (s *sdkClient) Pause(ctx context.Context, id string) error {
 	if err := s.c.ContainerPause(ctx, id); err != nil {

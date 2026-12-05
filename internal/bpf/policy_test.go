@@ -15,8 +15,8 @@ import (
 // fakeMaps mimics the four policy maps. After every successful mutation it
 // calls check, which plays the BPF program reading the maps at that instant.
 type fakeMaps struct {
-	meta, exact, suffix, ports *fakeMap
-	check                      func()
+	meta, exact, suffix, ports, resolvers *fakeMap
+	check                                 func()
 	fail                       func(m, op string, key any) error
 }
 
@@ -29,7 +29,7 @@ type fakeMap struct {
 func newFakeMaps() *fakeMaps {
 	f := &fakeMaps{}
 	mk := func(n string) *fakeMap { return &fakeMap{name: n, fm: f, data: map[any]any{}} }
-	f.meta, f.exact, f.suffix, f.ports = mk("meta"), mk("exact"), mk("suffix"), mk("ports")
+	f.meta, f.exact, f.suffix, f.ports, f.resolvers = mk("meta"), mk("exact"), mk("suffix"), mk("ports"), mk("resolvers")
 	return f
 }
 
@@ -67,7 +67,7 @@ func (m *fakeMap) Delete(key any) error {
 }
 
 func (f *fakeMaps) table() *policyTable {
-	return newPolicyTable(zerolog.Nop(), f.meta, f.exact, f.suffix, f.ports)
+	return newPolicyTable(zerolog.Nop(), f.meta, f.exact, f.suffix, f.ports, f.resolvers)
 }
 
 // visible is what the BPF program would enforce for ifindex right now, or an
@@ -108,6 +108,12 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 		}
 	}
 	slices.Sort(p.Ports)
+	for k := range f.resolvers.data {
+		if rk := k.(blockyBPFResolverKeyT); rk.Gen == meta.Gen {
+			p.Resolvers = append(p.Resolvers, ipToString(rk.Ip))
+		}
+	}
+	slices.Sort(p.Resolvers)
 	if len(p.Ports) != int(meta.N_ports) {
 		return nil, fmt.Errorf("gen %d has %d ports, meta says %d", meta.Gen, len(p.Ports), meta.N_ports)
 	}
@@ -115,7 +121,7 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 }
 
 func (f *fakeMaps) entries() int {
-	return len(f.exact.data) + len(f.suffix.data) + len(f.ports.data)
+	return len(f.exact.data) + len(f.suffix.data) + len(f.ports.data) + len(f.resolvers.data)
 }
 
 func samePolicy(a, b *types.Policy) bool {
@@ -123,17 +129,18 @@ func samePolicy(a, b *types.Policy) bool {
 		return a == b
 	}
 	return slices.Equal(a.Exact, b.Exact) && slices.Equal(a.Suffix, b.Suffix) &&
-		slices.Equal(a.Ports, b.Ports) && a.Observe == b.Observe
+		slices.Equal(a.Ports, b.Ports) && a.Observe == b.Observe &&
+		slices.Equal(a.Resolvers, b.Resolvers)
 }
 
 func TestPolicySwapIsAtomic(t *testing.T) {
 	const ifx = 7
 	steps := []types.Policy{
 		{Exact: []string{"a.example.com", "b.example.com", "c.example.com"}, Ports: []uint16{53, 443, 8080}},
-		{Exact: []string{"d.example.com"}, Ports: []uint16{443}},
+		{Exact: []string{"d.example.com"}, Resolvers: []string{"10.0.0.2", "8.8.8.8"}},
 		{Exact: []string{"a.example.com", "b.example.com"}, Suffix: []string{"*.x.io"}, Ports: []uint16{53, 443}},
 		{Observe: true},
-		{Exact: []string{"e.example.com"}},
+		{Exact: []string{"e.example.com"}, Resolvers: []string{"1.1.1.1"}},
 	}
 	f := newFakeMaps()
 	tbl := f.table()
@@ -159,7 +166,7 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 		if !samePolicy(got, want) {
 			t.Fatalf("step %d: live %+v, want %+v", i, got, want)
 		}
-		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports); f.entries() != n {
+		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports) + len(want.Resolvers); f.entries() != n {
 			t.Fatalf("step %d: %d entries in maps, want %d (old generation leaked)", i, f.entries(), n)
 		}
 		before = want
@@ -169,10 +176,11 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 func TestPolicyFailedWriteKeepsPrevious(t *testing.T) {
 	const ifx = 3
 	old := types.Policy{Exact: []string{"a.example.com"}, Ports: []uint16{443}}
-	next := types.Policy{Exact: []string{"b.example.com", "c.example.com"}, Ports: []uint16{53, 443}}
+	next := types.Policy{Exact: []string{"b.example.com", "c.example.com"}, Ports: []uint16{53, 443},
+		Resolvers: []string{"10.0.0.2", "10.0.0.3"}}
 	boom := errors.New("map full")
 
-	for _, failAt := range []string{"exact", "ports", "meta"} {
+	for _, failAt := range []string{"exact", "ports", "resolvers", "meta"} {
 		t.Run(failAt, func(t *testing.T) {
 			f := newFakeMaps()
 			tbl := f.table()
@@ -206,8 +214,8 @@ func TestPolicyFailedWriteKeepsPrevious(t *testing.T) {
 			if got, _ := f.visible(ifx); !samePolicy(got, &next) {
 				t.Fatalf("retry: live %+v, want %+v", got, next)
 			}
-			if f.entries() != 4 {
-				t.Fatalf("retry: %d entries, want 4", f.entries())
+			if f.entries() != 6 {
+				t.Fatalf("retry: %d entries, want 6", f.entries())
 			}
 		})
 	}

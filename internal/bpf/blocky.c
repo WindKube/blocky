@@ -7,6 +7,7 @@
 //   policy_exact[{gen, idx}]          = {len, name}
 //   policy_suffix[{gen, idx}]         = {len, name}
 //   policy_ports[{gen, port}]         = 1
+//   policy_resolvers[{gen, ip}]       = 1   DNS servers allowed when n_ports == 0
 //   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict, last_seen}  LRU_HASH 16384
 //   events                                                            RINGBUF 256 KiB
 //
@@ -33,6 +34,7 @@
 
 #define MAX_RULES        8
 #define MAX_PORTS        16
+#define MAX_RESOLVERS    8
 /* Practical hostname cap. RFC permits 253; we limit to 31 so the loops fit
  * the BPF verifier's 1M-insn budget. Real SNIs (e.g. www.googleapis.com) are
  * comfortably under this. */
@@ -58,6 +60,7 @@
 #define REASON_PORT_BLOCKED       9
 #define REASON_QUARANTINED        10
 #define REASON_IPV6_BLOCKED       11
+#define REASON_DNS_BLOCKED        12
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -75,6 +78,11 @@ struct port_key_t {
     __u32 gen;
     __u16 port;
     __u16 _pad;
+};
+
+struct resolver_key_t {
+    __u32 gen;
+    __u32 ip;
 };
 
 struct rule_key_t {
@@ -165,6 +173,14 @@ struct {
     __uint(max_entries, 4096 * MAX_PORTS);
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_ports SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, struct resolver_key_t);
+    __type(value, __u8);
+    __uint(max_entries, 4096 * MAX_RESOLVERS);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+} policy_resolvers SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -788,10 +804,21 @@ int blocky_egress(struct __sk_buff *skb)
             return TC_ACT_SHOT;
         }
     } else {
-        /* Legacy mode rejects anything that isn't DNS or TCP/443. The DNS
-         * branches fall through to the per-protocol emit blocks below. */
+        /* Legacy mode rejects anything that isn't DNS or TCP/443. DNS is
+         * exempt only towards the container's own resolvers, or port 53
+         * would carry any protocol to any host. The DNS branches fall
+         * through to the per-protocol emit blocks below. */
         int is_dns = (dport == 53 &&
                       (proto == IPPROTO_UDP || proto == IPPROTO_TCP));
+        if (is_dns && !m->observe) {
+            struct resolver_key_t rk = { .gen = m->gen, .ip = dip };
+            if (!bpf_map_lookup_elem(&policy_resolvers, &rk)) {
+                emit(ifindex, sip, dip, sport, dport, proto,
+                     VERDICT_DENY, REASON_DNS_BLOCKED, 0, 0);
+                ct_put(&ck, VERDICT_DENY);
+                return TC_ACT_SHOT;
+            }
+        }
         int is_https = (proto == IPPROTO_TCP && dport == 443);
         if (!is_dns && !is_https) {
             if (m->observe) {

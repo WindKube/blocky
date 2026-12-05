@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,4 +138,42 @@ func TestNoNetworkContainerIsNotPaused(t *testing.T) {
 		t.Fatalf("status = %q", rec.Status)
 	}
 	h.wantCalls(t)
+}
+
+// The container can rewrite its resolv.conf at any time; only the servers
+// first seen for its ID are allowed, across daemon restarts too.
+func TestResolversPersistAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	conf := []netip.Addr{netip.MustParseAddr("10.0.0.2")}
+	read := func(int) ([]netip.Addr, error) { return conf, nil }
+	resolvers := func(h *harness) []string {
+		rec, _ := h.r.Get("c1")
+		return rec.Policy.Resolvers
+	}
+
+	h := newHarness(t, dir)
+	h.r.readResolvers = read
+	h.run(t, hostNet("running", withPolicy))
+	if got := resolvers(h); !slices.Equal(got, []string{"10.0.0.2"}) {
+		t.Fatalf("resolvers = %v", got)
+	}
+
+	conf = []netip.Addr{netip.MustParseAddr("203.0.113.9")}
+	for _, restart := range []string{"daemon", "container"} {
+		if restart == "daemon" {
+			h = newHarness(t, dir)
+			h.r.readResolvers = read
+		} else {
+			h.r.handleEvent(t.Context(), docker.Event{Action: "die", ID: "c1"})
+		}
+		h.run(t, hostNet("running", withPolicy))
+		if got := resolvers(h); !slices.Equal(got, []string{"10.0.0.2"}) {
+			t.Fatalf("after %s restart: resolvers = %v, want the first-seen 10.0.0.2", restart, got)
+		}
+	}
+
+	h.r.handleEvent(t.Context(), docker.Event{Action: "destroy", ID: "c1"})
+	if _, ok := newHarness(t, dir).r.resolvers["c1"]; ok {
+		t.Fatal("resolvers kept after destroy")
+	}
 }
