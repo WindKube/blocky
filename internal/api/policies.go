@@ -22,7 +22,7 @@ type PolicyObject struct {
 	Name                string   `json:"name" doc:"Container name; the policy's stable ID."`
 	AllowedHTTPSDomains []string `json:"allowed_https_domains"`
 	AllowedPorts        []int    `json:"allowed_ports"`
-	Observe             bool     `json:"observe" doc:"The rules are not enforced: every flow is allowed and emitted."`
+	Observe             bool     `json:"observe" doc:"The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."`
 	Origin              string   `json:"origin" enum:"docker,file,api,ui" doc:"Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."`
 	Ref                 string   `json:"ref,omitempty" doc:"Where the source keeps it: a file path or a container ID."`
 	Error               string   `json:"error,omitempty" doc:"Why the policy cannot be applied (only Docker labels can hold an invalid policy)."`
@@ -52,7 +52,7 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 			Name:                e.Name,
 			AllowedHTTPSDomains: append([]string{}, e.Domains...),
 			AllowedPorts:        append([]int{}, e.Ports...),
-			Observe:             e.Observe || !e.HasRules(),
+			Observe:             e.Observe,
 			Origin:              string(e.Origin),
 			Ref:                 e.Ref,
 			Error:               e.Error,

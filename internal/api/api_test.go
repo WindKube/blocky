@@ -145,6 +145,16 @@ func TestPolicyCRUD(t *testing.T) {
 	if o, _ := s.store.Resolve("ui-made"); o.Origin != configsrc.OriginAPI {
 		t.Errorf("adopted policy origin = %s, want api", o.Origin)
 	}
+
+	if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_ports":[443],"observe":true}`); w.Code != 200 {
+		t.Fatalf("observe: status %d: %s", w.Code, w.Body)
+	}
+	if p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", "")); !p.Observe {
+		t.Errorf("observe not kept: %+v", p)
+	}
+	if o, _ := s.store.Resolve("web"); !o.Observe {
+		t.Errorf("observe not stored: %+v", o)
+	}
 }
 
 func TestStatusEndpoints(t *testing.T) {

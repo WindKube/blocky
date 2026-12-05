@@ -432,7 +432,7 @@ components:
           description: Container name; the policy's stable ID.
           type: string
         observe:
-          description: "The rules are not enforced: every flow is allowed and emitted."
+          description: "The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."
           type: boolean
         origin:
           description: "Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."
