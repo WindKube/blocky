@@ -60,7 +60,8 @@ type Reconciler struct {
 
 	mu        sync.RWMutex
 	byID      map[string]*types.Container
-	byIfindex map[int]string // ifindex -> container ID
+	byIfindex map[int]string    // ifindex -> container ID
+	byIP      map[string]string // Docker network IP -> attached container ID
 }
 
 // New builds a Reconciler. dnsCache may be nil — when supplied, its per-container
@@ -85,6 +86,7 @@ func New(cfg config.Config, log zerolog.Logger, dc docker.Client, bm *bpf.Manage
 		self:          docker.SelfID(),
 		byID:          map[string]*types.Container{},
 		byIfindex:     map[int]string{},
+		byIP:          map[string]string{},
 	}
 	if bm != nil {
 		r.detach = bm.Detach
@@ -321,6 +323,11 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	}
 	if status == "active" {
 		pol.Resolvers = r.containerResolvers(c)
+	}
+	// Observed containers get their exposed ports too, so replies to inbound
+	// connections pass via ct instead of each emitting a flow; past the cap
+	// they go without rather than becoming unobservable.
+	if status == "active" || (status == "observed" && len(c.ExposedPorts) <= bpf.MaxInbound) {
 		pol.Inbound = c.ExposedPorts
 	}
 
@@ -383,6 +390,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 	}
 
 	r.mu.Lock()
+	r.setIPsLocked(c.ID, c.IPs)
 	r.byID[c.ID] = &types.Container{
 		ID:        c.ID,
 		Name:      c.Name,
@@ -392,6 +400,7 @@ func (r *Reconciler) reconcile(ctx context.Context, c docker.Container) {
 		Origin:    origin,
 		Ifindex:   ifindexes[0],
 		Ifindexes: ifindexes,
+		IPs:       c.IPs,
 		Status:    status,
 		PID:       c.PID,
 		CreatedAt: c.Created,
@@ -499,6 +508,7 @@ func (r *Reconciler) track(id string, ifindexes []int) {
 
 func (r *Reconciler) applyDetach(id string) {
 	r.mu.Lock()
+	r.setIPsLocked(id, nil)
 	rec, ok := r.byID[id]
 	delete(r.byID, id)
 	r.mu.Unlock()
@@ -531,6 +541,7 @@ func (r *Reconciler) detachIfindex(id string, ifindex int) {
 
 func (r *Reconciler) record(c docker.Container, origin string, hasPolicy bool, p types.Policy, status string) {
 	r.mu.Lock()
+	r.setIPsLocked(c.ID, nil)
 	// Keep a previous attachment's ifindexes so a later detach still clears them.
 	var ifindexes []int
 	if old, ok := r.byID[c.ID]; ok {
@@ -564,6 +575,33 @@ func (r *Reconciler) LookupByIfindex(ifindex int) (types.Container, bool) {
 		return types.Container{}, false
 	}
 	rec, ok := r.byID[id]
+	if !ok {
+		return types.Container{}, false
+	}
+	return *rec, true
+}
+
+// setIPsLocked makes ips the Docker network IPs indexed for id. Only attached
+// containers are indexed; record and detach pass nil. Caller holds r.mu.
+func (r *Reconciler) setIPsLocked(id string, ips []string) {
+	if old, ok := r.byID[id]; ok {
+		for _, ip := range old.IPs {
+			if r.byIP[ip] == id {
+				delete(r.byIP, ip)
+			}
+		}
+	}
+	for _, ip := range ips {
+		r.byIP[ip] = id
+	}
+}
+
+// LookupByIP returns the attached container that owns ip on a Docker network.
+// The graph calls it for every flow event under the tap hub's lock.
+func (r *Reconciler) LookupByIP(ip string) (types.Container, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	rec, ok := r.byID[r.byIP[ip]]
 	if !ok {
 		return types.Container{}, false
 	}

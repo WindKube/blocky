@@ -9,6 +9,7 @@
 //     filter; polled every 10s.
 //   - Live traffic  `/traffic`       — full-screen chart + recent table +
 //     filter rail.
+//   - Map at        `/map`           — connection graph from /api/v1/graph.
 //   - DNS at        `/dns`           — chart + UDP/53 live table + IP→domain
 //     cache snapshot.
 //   - Rules at      `/rules`         — policies from every config source,
@@ -70,6 +71,7 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/containers", h.ContainersPage)
 	r.GET("/containers/fragment", h.ContainersFragment)
 	r.GET("/traffic", h.TrafficPage)
+	r.GET("/map", h.MapPage)
 	r.GET("/dns", h.DNSPage)
 	r.GET("/dns/cache", h.CacheSnapshot)
 	r.GET("/rules", h.RulesPage)
@@ -143,6 +145,26 @@ func (h *Handler) TrafficPage(c *gin.Context) {
 		Crumbs: h.crumbs(),
 		Range:  rangeOf(c),
 		Live:   true,
+	}))
+}
+
+// MapPage serves /map.
+func (h *Handler) MapPage(c *gin.Context) {
+	var names []string
+	for _, ct := range h.rec.Snapshot() {
+		if ct.Name != "" {
+			names = append(names, ct.Name)
+		}
+	}
+	sort.Strings(names)
+	render(c, views.Map(views.MapData{
+		Meta: views.PageMeta{
+			View:   "map",
+			Title:  "Map",
+			Crumbs: h.crumbs(),
+			Range:  rangeOf(c),
+		},
+		Containers: names,
 	}))
 }
 

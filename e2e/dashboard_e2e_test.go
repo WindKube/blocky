@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -85,15 +86,37 @@ func watch(page pw.Page, origin string) *pageProblems {
 	return p
 }
 
+type mapGraph struct {
+	Nodes []struct{ ID, Kind, Label, Mode, Status string }
+	Edges []struct{ Source, Target, Verdict string }
+}
+
+// edge returns the verdict of the edge from the node labelled from to the
+// node labelled to, or "" if there is none.
+func (g mapGraph) edge(from, to string) string {
+	ids := map[string]string{}
+	for _, n := range g.Nodes {
+		ids[n.ID] = n.Label
+	}
+	for _, e := range g.Edges {
+		if ids[e.Source] == from && ids[e.Target] == to {
+			return e.Verdict
+		}
+	}
+	return ""
+}
+
 func TestDashboard(t *testing.T) {
 	p := helpers.StartPeers(t)
 	web := helpers.StartClient(t, p, "blocky-e2e-web", labels("ports", "53,443", "https-domains", allowed))
+	peer := helpers.StartClient(t, p, "blocky-e2e-peer", labels())
 	d := helpers.StartDaemon(t, helpers.Options{Config: `containers:
   - container: blocky-e2e-from-file
     allowed-ports: [5432]
 `})
 	wantStatus(t, d, http.MethodPut, "/api/v1/policies/blocky-e2e-from-api", `{"allowed_ports":[443]}`, http.StatusCreated)
 	d.WaitContainer(t, web.Name, active("docker"))
+	d.WaitContainer(t, peer.Name, func(c types.Container, found bool) bool { return found && c.Status == "active" && len(c.IPs) > 0 })
 	traffic := func() {
 		web.HTTPS(t, allowed, false)
 		web.HTTPS(t, blocked, false)
@@ -109,7 +132,7 @@ func TestDashboard(t *testing.T) {
 	t.Run("navigation and page basics", func(t *testing.T) {
 		goTo(t, page, d.URL+"/")
 		for _, nav := range []struct{ link, title string }{
-			{"Containers", "Containers"}, {"Live traffic", "Live traffic"}, {"DNS", "DNS"},
+			{"Containers", "Containers"}, {"Live traffic", "Live traffic"}, {"Map", "Map"}, {"DNS", "DNS"},
 			{"Rules", "Rules"}, {"Settings", "Settings"}, {"Dashboard", "Overview"},
 		} {
 			link := page.GetByRole("navigation", pw.PageGetByRoleOptions{Name: "Main"}).
@@ -202,6 +225,66 @@ func TestDashboard(t *testing.T) {
 		goTo(t, page, d.URL+"/")
 		must(t, expectPW.Locator(webRows).Not().ToHaveCount(0))
 		must(t, expectPW.Locator(page.Locator("#flow-rows .pctl")).ToHaveCount(0))
+	})
+
+	t.Run("map", func(t *testing.T) {
+		// Port 8080 is not in web's allowed ports: dropped at the SYN, so the
+		// peer needs no listener.
+		expect(t, "web to peer:8080", web.HTTPTo(t, peer.IP(t)+":8080"), false)
+		traffic()
+		var g mapGraph
+		helpers.Eventually(t, 15*time.Second, func() bool {
+			d.JSON(t, "/api/v1/graph?window=5m&container="+web.Name, &g)
+			return g.edge(web.Name, allowed) == "allow" && g.edge(web.Name, blocked) == "drop" && g.edge(web.Name, peer.Name) == "drop"
+		}, func() string { return fmt.Sprintf("graph: %+v", g) })
+		d.JSON(t, "/api/v1/graph?window=5m&verdict=drop&container="+web.Name, &g)
+		if g.edge(web.Name, allowed) != "" || g.edge(web.Name, blocked) != "drop" {
+			t.Errorf("verdict=drop: %+v", g)
+		}
+		d.JSON(t, "/api/v1/graph?window=5m&include_dns=true&container="+web.Name, &g)
+		if g.edge(web.Name, p.DNSIP) != "allow" {
+			t.Errorf("include_dns: %+v", g)
+		}
+
+		goTo(t, page, d.URL+"/map?range=5m")
+		edges := page.Locator("#map .edge")
+		drop := page.Locator("#map .edge.edge--drop[data-target='d:" + blocked + "']")
+		allow := page.Locator("#map .edge.edge--allow[data-target='d:" + allowed + "']")
+		must(t, expectVisible(page.Locator("#map .node[data-id='d:"+allowed+"']")))
+		must(t, expectPW.Locator(drop).ToHaveCount(1))
+		must(t, expectPW.Locator(allow).ToHaveCount(1))
+		peerNode := page.Locator("#map .node--container", pw.PageLocatorOptions{HasText: peer.Name})
+		must(t, expectVisible(peerNode))
+		peerID, err := peerNode.GetAttribute("data-id")
+		must(t, err)
+		must(t, expectPW.Locator(page.Locator("#map .edge.edge--drop[data-target='"+peerID+"']")).ToHaveCount(1))
+
+		must(t, drop.Click())
+		detail := page.Locator("#map-detail")
+		must(t, expectPW.Locator(detail).ToContainText(web.Name+" → "+blocked))
+		must(t, expectPW.Locator(detail).ToContainText("sni-blocked"))
+		must(t, expectPW.Locator(detail.Locator("#map-flows tr")).Not().ToHaveCount(0))
+		must(t, expectPW.Locator(page.Locator("#map .node.is-dim[data-id='d:"+allowed+"']")).ToHaveCount(1))
+
+		exact := pw.PageGetByLabelOptions{Exact: pw.Bool(true)}
+		must(t, page.GetByLabel("drop", exact).Uncheck())
+		must(t, expectPW.Locator(drop).ToHaveCount(0))
+		must(t, expectPW.Locator(allow).ToHaveCount(1))
+		must(t, expectPW.Page(page).ToHaveURL(regexp.MustCompile(`verdict=allow`)))
+		must(t, page.GetByLabel("drop", exact).Check())
+		must(t, page.GetByLabel("DNS resolvers", exact).Check())
+		must(t, expectPW.Locator(page.Locator("#map .node[data-id='dns:"+p.DNSIP+"']")).ToHaveCount(1))
+
+		_, err = page.GetByLabel("Container", exact).SelectOption(pw.SelectOptionValues{Values: &[]string{peer.Name}})
+		must(t, err)
+		must(t, expectPW.Locator(edges).ToHaveCount(1))
+		must(t, expectPW.Locator(page.Locator("#map .edge[data-target='"+peerID+"']")).ToHaveCount(1))
+		_, err = page.Reload()
+		must(t, err)
+		must(t, expectPW.Locator(page.GetByLabel("Container", exact)).ToHaveValue(peer.Name))
+		must(t, expectPW.Locator(edges).ToHaveCount(1))
+		must(t, expectPW.Locator(page.GetByRole("navigation", pw.PageGetByRoleOptions{Name: "Time range"}).
+			GetByRole("link", pw.LocatorGetByRoleOptions{Name: "15m"})).ToHaveAttribute("href", regexp.MustCompile(`container=`+peer.Name)))
 	})
 
 	t.Run("dns", func(t *testing.T) {

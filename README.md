@@ -49,6 +49,7 @@ Typical use cases:
 - **In-kernel enforcement** via TCX (Linux ≥ 6.6) or classic TC (≥ 5.10), CO-RE compiled.
 - **Live dashboard and WebSocket tap** of every new outbound flow, per container.
 - **DNS-aware events** — SNI and DNS QNAME share a single event stream.
+- **Connection map** — per container, the domains, IPs, resolvers and other containers it reached, on which ports, allowed or dropped.
 
 ## How it works
 
@@ -389,6 +390,8 @@ at `/api/v1/openapi.json` (docs at `/api/v1/docs`) and committed as
 | GET    | `/api/v1/flows`              | Recent flow events.                                                      |
 | GET    | `/api/v1/stats?window=1h`    | Counts, top destinations and per-container verdicts (the overview).      |
 | GET    | `/api/v1/dns/cache`          | IP→name mappings learned from DNS.                                       |
+| GET    | `/api/v1/graph`              | Connection graph (the Map page). `window=`, `container=`, `verdict=allow\|drop`, `include_dns=`, `include_ip=`, `limit=`; ETag. |
+| GET    | `/api/v1/graph/flows`        | Recent flows behind a graph edge: `container=`, `node=`.                 |
 | GET    | `/api/v1/settings`           | `auth_enabled`, `lock_api_objects` and limits.                           |
 | POST   | `/api/v1/auth/token`         | Bearer token for the admin user.                                         |
 | GET    | `/api/v1/tap`                | WebSocket; per-flow events. Query params: `container=`, `verdict=allow\|drop`. |
@@ -427,6 +430,16 @@ resolved and what was connected to for the same container.
   <img src="docs/screenshots/dns.png" alt="DNS view" width="820"/>
 </p>
 
+The Map page draws `GET /api/v1/graph`: containers on the left, what they
+reached on the right (domains, IPs, other blocky containers, and DNS
+resolvers on demand), one edge per pair with per-port counts. Counts are
+distinct flows since the edge was first seen, not packets, and the graph is
+in memory only.
+
+<p align="center">
+  <img src="docs/screenshots/map.png" alt="Map view" width="820"/>
+</p>
+
 ## Configuration
 
 Daemon settings are environment variables. Policies are covered in
@@ -442,6 +455,9 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity (LRU)¹.     |
 | `BLOCKY_BPF_PIN_DIR`             | `/sys/fs/bpf/blocky`          | Pins that keep policies across restarts (bpffs); empty detaches on stop. |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
+| `BLOCKY_GRAPH_MAX_EDGES`         | `20000`                       | Connection map edges kept; the least recently seen go first. |
+| `BLOCKY_GRAPH_MAX_DEST_PER_CONTAINER` | `1000`                   | Destinations per container; more are counted as one "other" node. |
+| `BLOCKY_GRAPH_RETENTION`         | `24h`                         | Connection map edges idle this long are dropped. |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
 | `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
 | `BLOCKY_SCOPE`                   | `labeled`                     | `labeled` or `all`, see [Scope](#scope).     |

@@ -45,6 +45,8 @@ type Container struct {
 	// ExposedPorts are Config.ExposedPorts ("80/tcp"), sorted; published
 	// ports are always among them.
 	ExposedPorts []string
+	// IPs are the container's IPv4 addresses on its Docker networks.
+	IPs []string
 }
 
 // Event is a container lifecycle transition we care about.
@@ -117,6 +119,14 @@ func (s *sdkClient) Inspect(ctx context.Context, id string) (Container, error) {
 	if info.HostConfig != nil {
 		networkMode = string(info.HostConfig.NetworkMode)
 	}
+	var ips []string
+	if info.NetworkSettings != nil {
+		for _, n := range info.NetworkSettings.Networks {
+			if n != nil && n.IPAddress != "" {
+				ips = append(ips, n.IPAddress)
+			}
+		}
+	}
 	return Container{
 		ID:           info.ID,
 		Name:         name,
@@ -127,6 +137,7 @@ func (s *sdkClient) Inspect(ctx context.Context, id string) (Container, error) {
 		Created:      created,
 		NetworkMode:  networkMode,
 		ExposedPorts: exposed,
+		IPs:          ips,
 	}, nil
 }
 

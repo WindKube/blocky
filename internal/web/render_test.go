@@ -114,6 +114,17 @@ func TestRenderPages(t *testing.T) {
 			mustContain: []string{"DNS", "Resolved-name cache", `ws-connect="/ws?view=dns"`, `id="cache-tbody"`},
 		},
 		{
+			name: "Map",
+			render: func() []byte {
+				return renderToBytes(t, views.Map(views.MapData{
+					Meta:       views.PageMeta{View: "map", Title: "Map", Range: "15m"},
+					Containers: []string{"api-gateway"},
+				}))
+			},
+			mustContain: []string{`id="map"`, `data-range="15m"`, `<option value="api-gateway">`, "/static/map.js?v=",
+				`href="/map" class="nav-item is-active"`},
+		},
+		{
 			name: "Rules",
 			render: func() []byte {
 				return renderToBytes(t, views.Rules(views.RulesData{

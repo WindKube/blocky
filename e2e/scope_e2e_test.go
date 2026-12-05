@@ -3,8 +3,10 @@
 package e2e_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"blocky/e2e/helpers"
 	"blocky/internal/types"
@@ -64,6 +66,29 @@ func TestScopeAll(t *testing.T) {
 	expect(t, "observed http", plain.HTTP(t), true)
 	d.WaitFlow(t, "observed sni", flow(plain.Name, types.VerdictAllow, types.ReasonSNIAllowed, named(blocked)))
 	d.WaitFlow(t, "observed 8080", flow(plain.Name, types.VerdictAllow, types.ReasonPortAllowed, port(8080)))
+	// Caddy is observed too and exposes 443: its replies pass via ct. On the
+	// map, plain's flows to it end at Caddy's container node, not a domain.
+	var flows struct{ Flows []types.FlowEvent }
+	d.JSON(t, "/api/v1/flows", &flows)
+	for _, ev := range flows.Flows {
+		if ev.SrcPort == 443 {
+			t.Errorf("reply from an exposed port emitted a flow: %+v", ev)
+		}
+	}
+	var g mapGraph
+	helpers.Eventually(t, 15*time.Second, func() bool {
+		d.JSON(t, "/api/v1/graph?window=5m&container="+plain.Name, &g)
+		for _, n := range g.Nodes {
+			if n.Label == plain.Name && n.Mode == "observe" && n.Status == "observed" {
+				for _, e := range g.Edges {
+					if e.Source == n.ID && e.Verdict == "allow" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}, func() string { return fmt.Sprintf("graph: %+v", g) })
 	expect(t, "label policy enforced", web.HTTPS(t, blocked, true), false)
 	expect(t, "label policy allows", web.HTTPS(t, allowed, true), true)
 
@@ -82,6 +107,14 @@ func TestScopeAll(t *testing.T) {
 	must(t, expectPW.Locator(page.GetByTestId("scope")).ToHaveText("scope: all"))
 	goTo(t, page, d.URL+"/settings")
 	must(t, expectPW.Locator(page.Locator("dl.kv")).ToContainText("BLOCKY_SCOPE"))
+
+	goTo(t, page, d.URL+"/map?range=5m&container="+plain.Name)
+	plainNode := page.Locator("#map .node--container", pw.PageLocatorOptions{HasText: plain.Name})
+	must(t, expectVisible(plainNode))
+	must(t, expectPW.Locator(plainNode).ToContainText("observe"))
+	plainID, err := plainNode.GetAttribute("data-id")
+	must(t, err)
+	must(t, expectPW.Locator(page.Locator("#map .edge[data-source='"+plainID+"']")).Not().ToHaveCount(0))
 
 	goTo(t, page, d.URL+"/containers")
 	row := page.Locator("tr", pw.PageLocatorOptions{HasText: plain.Name})

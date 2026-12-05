@@ -17,6 +17,7 @@ import (
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/docker"
+	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"github.com/rs/zerolog"
@@ -92,8 +93,17 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	hub := tap.New(bpfMgr.Events(), bpfMgr.ResolvedNames(), dnsCache, flowCache, rec, log)
 	do.ProvideValue(i, hub)
 
+	// Connection graph: per-container destinations aggregated from every flow.
+	g := graph.New(graph.Limits{
+		MaxEdges:            cfg.GraphMaxEdges,
+		MaxDestPerContainer: cfg.GraphMaxDestPerContainer,
+		Retention:           cfg.GraphRetention,
+	}, rec)
+	hub.SetObserver(g)
+	do.ProvideValue(i, g)
+
 	// HTTP/WS server.
-	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store})
+	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store, Graph: g})
 	if err != nil {
 		return err
 	}
@@ -103,12 +113,13 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 		Bool("auth", cfg.AuthEnabled()).Bool("lock_api_objects", cfg.LockAPIObjects).
 		Msg("blocky daemon starting")
 
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return hub.Run(gctx) })
-	g.Go(func() error { return rec.Run(gctx) })
-	g.Go(func() error { return srv.Run(gctx) })
+	eg, gctx := errgroup.WithContext(ctx)
+	eg.Go(func() error { return hub.Run(gctx) })
+	eg.Go(func() error { return rec.Run(gctx) })
+	eg.Go(func() error { return srv.Run(gctx) })
+	eg.Go(func() error { return g.Run(gctx) })
 
-	err = g.Wait()
+	err = eg.Wait()
 	switch {
 	case err == nil, errors.Is(err, context.Canceled):
 		log.Info().Msg("blocky daemon stopped")

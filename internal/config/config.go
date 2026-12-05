@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"blocky/internal/policy"
 	"github.com/caarlos0/env/v11"
@@ -23,12 +24,18 @@ type Config struct {
 	MaxRulesPerContainer int    `env:"BLOCKY_MAX_RULES_PER_CONTAINER" envDefault:"16"`
 	CTMapSize            uint32 `env:"BLOCKY_CT_MAP_SIZE" envDefault:"16384"`
 	// BPFPinDir keeps BPF maps and links across restarts; empty disables.
-	BPFPinDir string `env:"BLOCKY_BPF_PIN_DIR" envDefault:"/sys/fs/bpf/blocky"`
+	BPFPinDir            string `env:"BLOCKY_BPF_PIN_DIR" envDefault:"/sys/fs/bpf/blocky"`
 	DNSCachePerContainer int    `env:"BLOCKY_DNS_CACHE_PER_CONTAINER" envDefault:"1024"`
 	// FlowCacheSize bounds the in-memory ring of recent flow events. The
 	// /v1/flows endpoint and dashboard WS replay read from it; at 5000
 	// entries memory cost is roughly 1.3 MB.
 	FlowCacheSize int `env:"BLOCKY_FLOW_CACHE_SIZE" envDefault:"5000"`
+	// The connection graph keeps at most GraphMaxEdges edges, folds a
+	// container's destinations beyond GraphMaxDestPerContainer into one
+	// "other" node, and forgets edges idle for GraphRetention.
+	GraphMaxEdges            int           `env:"BLOCKY_GRAPH_MAX_EDGES" envDefault:"20000"`
+	GraphMaxDestPerContainer int           `env:"BLOCKY_GRAPH_MAX_DEST_PER_CONTAINER" envDefault:"1000"`
+	GraphRetention           time.Duration `env:"BLOCKY_GRAPH_RETENTION" envDefault:"24h"`
 	// ConfigFile is an optional YAML policy file, polled for changes.
 	ConfigFile string `env:"BLOCKY_CONFIG_FILE"`
 	// DataDir holds state blocky writes itself, e.g. dashboard-created policies.
@@ -106,6 +113,9 @@ func Load(configFile string) (Config, error) {
 	}
 	if cfg.FlowCacheSize < 1 {
 		return Config{}, fmt.Errorf("BLOCKY_FLOW_CACHE_SIZE=%d must be ≥ 1", cfg.FlowCacheSize)
+	}
+	if cfg.GraphMaxEdges < 1 || cfg.GraphMaxDestPerContainer < 1 || cfg.GraphRetention <= 0 {
+		return Config{}, errors.New("BLOCKY_GRAPH_MAX_EDGES, BLOCKY_GRAPH_MAX_DEST_PER_CONTAINER and BLOCKY_GRAPH_RETENTION must be positive")
 	}
 	if err := cfg.checkAdmin(); err != nil {
 		return Config{}, err

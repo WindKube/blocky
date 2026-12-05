@@ -139,6 +139,18 @@ func (c *Client) HTTP(t *testing.T) bool {
 	return c.curl(t, "http://"+c.peers.TargetIP+":8080/")
 }
 
+// HTTPTo fetches http://addr/ and reports whether it succeeded.
+func (c *Client) HTTPTo(t *testing.T, addr string) bool {
+	t.Helper()
+	return c.curl(t, "http://"+addr+"/")
+}
+
+// IP returns the container's bridge address.
+func (c *Client) IP(t *testing.T) string {
+	t.Helper()
+	return ip(t, c.c)
+}
+
 func (c *Client) curl(t *testing.T, args ...string) bool {
 	t.Helper()
 	return c.run(t, append([]string{"curl", "-sS", "-m", "3", "-o", "/dev/null"}, args...)...)
