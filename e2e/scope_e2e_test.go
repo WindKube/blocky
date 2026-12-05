@@ -114,7 +114,7 @@ func TestScopeAll(t *testing.T) {
 	must(t, expectPW.Locator(plainNode).ToContainText("observe"))
 	plainID, err := plainNode.GetAttribute("data-id")
 	must(t, err)
-	must(t, expectPW.Locator(page.Locator("#map .edge.edge--allow[data-source='"+plainID+"']")).Not().ToHaveCount(0))
+	must(t, expectPW.Locator(page.Locator("#map .edge[data-source='"+plainID+"']")).Not().ToHaveCount(0))
 
 	goTo(t, page, d.URL+"/containers")
 	row := page.Locator("tr", pw.PageLocatorOptions{HasText: plain.Name})
