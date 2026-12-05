@@ -19,6 +19,8 @@
 #include <bpf/bpf_endian.h>
 
 #define ETH_P_IP    0x0800
+#define ETH_P_ARP   0x0806
+#define ETH_P_IPV6  0x86DD
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 
@@ -27,7 +29,7 @@
 
 #define MODE_PASS 0
 #define MODE_DENY 1
-#define MODE_QUARANTINE 2   /* policy could not be applied: drop all IPv4 */
+#define MODE_QUARANTINE 2   /* policy could not be applied: drop all but ARP */
 
 #define MAX_RULES        8
 #define MAX_PORTS        16
@@ -55,6 +57,7 @@
 #define REASON_PORT_ALLOWED       8
 #define REASON_PORT_BLOCKED       9
 #define REASON_QUARANTINED        10
+#define REASON_IPV6_BLOCKED       11
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -690,11 +693,26 @@ int blocky_egress(struct __sk_buff *skb)
 
     if (data + sizeof(struct ethhdr) > data_end) return TC_ACT_OK;
     struct ethhdr *eth = data;
+    void *l3 = data + sizeof(struct ethhdr);
+    /* Policies are IPv4-only: unless observing, only IPv4 and ARP leave. */
     if (eth->h_proto != bpf_htons(ETH_P_IP)) {
-        return TC_ACT_OK;
+        if (m->observe || eth->h_proto == bpf_htons(ETH_P_ARP)) {
+            return TC_ACT_OK;
+        }
+        if (eth->h_proto == bpf_htons(ETH_P_IPV6) &&
+            l3 + sizeof(struct ipv6hdr) + 4 <= data_end) {
+            struct ipv6hdr *ip6 = l3;
+            if (ip6->nexthdr == IPPROTO_TCP || ip6->nexthdr == IPPROTO_UDP) {
+                __u16 *ports = (void *)(ip6 + 1);
+                emit(ifindex, 0, 0, bpf_ntohs(ports[0]), bpf_ntohs(ports[1]),
+                     ip6->nexthdr, VERDICT_DENY,
+                     m->mode == MODE_QUARANTINE ? REASON_QUARANTINED
+                                                : REASON_IPV6_BLOCKED, 0, 0);
+            }
+        }
+        return TC_ACT_SHOT;
     }
 
-    void *l3 = data + sizeof(struct ethhdr);
     /* Before any header validation: malformed packets must not slip past. */
     if (m->mode == MODE_QUARANTINE) {
         __u32 qsip = 0, qdip = 0;
