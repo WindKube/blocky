@@ -26,12 +26,14 @@ type File struct {
 	path     string
 	interval time.Duration
 
-	mu   sync.Mutex
-	last [32]byte
+	mu     sync.Mutex
+	last   [32]byte
+	loaded bool // a document was accepted before
 }
 
 type fileDoc struct {
-	Containers []Object `yaml:"containers"`
+	// A pointer, to tell a missing or null list from an empty one.
+	Containers *[]Object `yaml:"containers"`
 	// Settings are daemon settings, read once at startup by package config.
 	Settings yaml.Node `yaml:"settings"`
 }
@@ -59,11 +61,23 @@ func (f *File) Load(context.Context) ([]Object, error) {
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", f.path, err)
 	}
-	for i := range doc.Containers {
-		doc.Containers[i].Origin = OriginFile
-		doc.Containers[i].Ref = f.path
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if doc.Containers == nil {
+		// An empty file is what a reader sees between a writer's truncate
+		// and its write. Only at startup does it mean "no policies".
+		if f.loaded {
+			return nil, fmt.Errorf("%s has no containers list (a write in progress?); write `containers: []` to remove every file policy", f.path)
+		}
+		doc.Containers = &[]Object{}
 	}
-	return doc.Containers, nil
+	f.loaded = true
+	objs := *doc.Containers
+	for i := range objs {
+		objs[i].Origin = OriginFile
+		objs[i].Ref = f.path
+	}
+	return objs, nil
 }
 
 // Watch implements Source.
@@ -92,12 +106,8 @@ func (f *File) Watch(ctx context.Context, changed func()) error {
 	return nil
 }
 
-// settle is how long a file must stay unchanged before it is parsed: a plain
-// write truncates first, and the empty file is itself a valid (empty) config.
-const settle = 20 * time.Millisecond
-
 func (f *File) read() ([]byte, error) {
-	b, err := readSettled(f.path)
+	b, err := os.ReadFile(f.path)
 	sum := b
 	if err != nil {
 		sum = []byte("error: " + err.Error())
@@ -109,17 +119,4 @@ func (f *File) read() ([]byte, error) {
 		return nil, fmt.Errorf("read config file: %w", err)
 	}
 	return b, nil
-}
-
-func readSettled(path string) ([]byte, error) {
-	prev, prevErr := os.ReadFile(path)
-	for range 50 {
-		time.Sleep(settle)
-		b, err := os.ReadFile(path)
-		if bytes.Equal(b, prev) && (err == nil) == (prevErr == nil) {
-			return b, err
-		}
-		prev, prevErr = b, err
-	}
-	return nil, fmt.Errorf("%s keeps changing", path)
 }

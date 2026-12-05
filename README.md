@@ -190,6 +190,10 @@ to the API.
 The YAML file and the dashboard are validated as a whole: an invalid entry
 (bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay
 in force. An invalid file at startup stops the daemon.
+Write the YAML file atomically (write a temporary file, then `mv` it over the
+old one): blocky may read it mid-write. A file without a `containers:` list
+is taken for an unfinished write and ignored; use `containers: []` to remove
+every file policy.
 
 A policy change is swapped into the kernel atomically: every packet sees either
 the old or the new policy, never a mix. Verdicts cached under the old policy
