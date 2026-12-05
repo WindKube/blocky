@@ -275,8 +275,7 @@ static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip, __u16 spor
 #define MAX_CIPHER_LEN     512
 #define MAX_COMPR_LEN      16
 #define MAX_SESSION_ID_LEN 32
-#define MAX_EXT_TOTAL_LEN  2048
-#define MAX_EXT_BODY_LEN   1024
+#define MAX_EXT_TOTAL_LEN  16384 /* TLS record limit; a post-quantum key share alone is 1220 bytes */
 
 #define DNS_HEADER_LEN 12
 #define DNS_LABEL_MAX  31
@@ -606,7 +605,6 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
         __u16 ext_type, ext_len;
         LD_U16(off, ext_type);
         LD_U16(off + 2u, ext_len);
-        if (ext_len > MAX_EXT_BODY_LEN) return -1;
         if ((__u32)ext_len + 4u > ext_remaining) return -1;
 
         if (ext_type == 0x0000) {
