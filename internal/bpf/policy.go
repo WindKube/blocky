@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 
 	"blocky/internal/netns"
 	"blocky/internal/policy"
@@ -19,6 +22,9 @@ const (
 	modePass       uint8 = 0
 	modeDeny       uint8 = 1
 	modeQuarantine uint8 = 2
+
+	// maxInbound mirrors MAX_INBOUND in blocky.c.
+	maxInbound = 64
 )
 
 // policyMap is the subset of *ebpf.Map the policy writer uses.
@@ -35,6 +41,7 @@ type generation struct {
 	suffix    int
 	ports     []uint16
 	resolvers []uint32
+	inbound   []blockyBPFInboundKeyT
 }
 
 // policyTable writes per-interface policies so the BPF program never sees a
@@ -43,17 +50,17 @@ type generation struct {
 // Gens come from one counter and are never reused, so ct entries cached under
 // an old policy (or an earlier container on a recycled ifindex) miss.
 type policyTable struct {
-	log                                   zerolog.Logger
-	meta, exact, suffix, ports, resolvers policyMap
+	log                                            zerolog.Logger
+	meta, exact, suffix, ports, resolvers, inbound policyMap
 
 	mu      sync.Mutex
 	lastGen uint32
 	live    map[uint32]generation // ifindex -> gen policy_meta points at
 }
 
-func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers policyMap) *policyTable {
+func newPolicyTable(log zerolog.Logger, meta, exact, suffix, ports, resolvers, inbound policyMap) *policyTable {
 	return &policyTable{
-		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports, resolvers: resolvers,
+		log: log, meta: meta, exact: exact, suffix: suffix, ports: ports, resolvers: resolvers, inbound: inbound,
 		live: map[uint32]generation{},
 	}
 }
@@ -84,12 +91,20 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 		// Network byte order, as the program reads iphdr->daddr.
 		resolvers = append(resolvers, binary.LittleEndian.Uint32(b[:]))
 	}
+	inbound, err := parseInbound(p.Inbound)
+	if err != nil {
+		return err
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	t.lastGen++
 	next := generation{gen: t.lastGen, ports: slices.Clone(p.Ports), resolvers: resolvers}
+	for _, k := range inbound {
+		k.Gen = next.gen
+		next.inbound = append(next.inbound, k)
+	}
 	if err := t.writeGen(&next, p); err != nil {
 		return errors.Join(err, t.deleteGen(next))
 	}
@@ -152,6 +167,12 @@ func (t *policyTable) writeGen(next *generation, p types.Policy) error {
 			return fmt.Errorf("policy_resolvers: %w", err)
 		}
 	}
+	for _, k := range next.inbound {
+		v := uint8(1)
+		if err := t.inbound.Update(&k, &v, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("policy_inbound[%d/%d]: %w", k.Port, k.Proto, err)
+		}
+	}
 	return nil
 }
 
@@ -173,6 +194,9 @@ func (t *policyTable) deleteGen(g generation) error {
 	}
 	for _, ip := range g.resolvers {
 		del(t.resolvers, &blockyBPFResolverKeyT{Gen: g.gen, Ip: ip}, "policy_resolvers")
+	}
+	for _, k := range g.inbound {
+		del(t.inbound, &k, "policy_inbound")
 	}
 	return errors.Join(errs...)
 }
@@ -215,4 +239,34 @@ func buildRuleVal(name string) blockyBPFRuleValT {
 	}
 	v.Len = uint16(n)
 	return v
+}
+
+// parseInbound turns Docker port specs ("80/tcp") into policy_inbound keys
+// without a gen. Protocols other than tcp and udp are ignored.
+func parseInbound(specs []string) ([]blockyBPFInboundKeyT, error) {
+	var out []blockyBPFInboundKeyT
+	for _, spec := range specs {
+		port, proto, _ := strings.Cut(spec, "/")
+		var p uint8
+		switch proto {
+		case "tcp", "":
+			p = syscall.IPPROTO_TCP
+		case "udp":
+			p = syscall.IPPROTO_UDP
+		default:
+			continue
+		}
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("inbound port %q: invalid", spec)
+		}
+		k := blockyBPFInboundKeyT{Port: uint16(n), Proto: p}
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	if len(out) > maxInbound {
+		return nil, fmt.Errorf("too many exposed ports: %d (max %d)", len(out), maxInbound)
+	}
+	return out, nil
 }

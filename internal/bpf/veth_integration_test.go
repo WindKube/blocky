@@ -188,6 +188,141 @@ func TestPolicySwapOnVeth(t *testing.T) {
 	check6("detached", true)
 }
 
+// TestInboundFlowsGetReplies checks that a server inside the netns can answer
+// clients under a policy: its replies go to the client's ephemeral port,
+// which no policy allows, so they must pass via the ct entry the inbound
+// packet created.
+func TestInboundFlowsGetReplies(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root (CAP_BPF + CAP_NET_ADMIN); run via task test:integration")
+	}
+	m, err := bpf.New(zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ns, host := vethNetns(t)
+
+	srv := exec.Command("ip", "netns", "exec", ns, "python3", "-c", `
+import socket, threading
+t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+t.bind(("0.0.0.0", 7070)); t.listen()
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("0.0.0.0", 7070))
+def tcp():
+    while True:
+        c, _ = t.accept(); c.sendall(b"hi"); c.close()
+threading.Thread(target=tcp, daemon=True).start()
+while True:
+    d, a = u.recvfrom(64); u.sendto(d, a)
+`)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+
+	server := net.JoinHostPort(nsIP, "7070")
+	replies := func(step string) {
+		t.Helper()
+		var c net.Conn
+		var err error
+		for range 20 { // the server may still be starting
+			if c, err = net.DialTimeout("tcp", server, 2*time.Second); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Errorf("%s: tcp connect: %v", step, err)
+		} else {
+			_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+			b := make([]byte, 2)
+			if _, err := c.Read(b); err != nil || string(b) != "hi" {
+				t.Errorf("%s: tcp read %q, %v", step, b, err)
+			}
+			_ = c.Close()
+		}
+		u, err := net.Dial("udp", server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = u.Close() }()
+		_ = u.SetDeadline(time.Now().Add(2 * time.Second))
+		b := make([]byte, 4)
+		if _, err := u.Write([]byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := u.Read(b); err != nil || string(b[:n]) != "ping" {
+			t.Errorf("%s: udp echo %q, %v", step, b[:n], err)
+		}
+	}
+
+	replies("no policy")
+	exposed := []string{"7070/tcp", "7070/udp", "7071/tcp", "7073/udp"}
+	if err := m.Attach(host.Index, types.Policy{Ports: []uint16{8080}, Inbound: exposed}); err != nil {
+		t.Fatal(err)
+	}
+	replies("port policy")
+	if err := m.Attach(host.Index, types.Policy{Exact: []string{"example.com"}, Resolvers: []string{hostIP}, Inbound: exposed}); err != nil {
+		t.Fatal(err)
+	}
+	replies("legacy policy")
+	// A remote must not be able to plant an ALLOW for a connection the
+	// container then opens itself: a SYN is always judged.
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(otherIP), Port: 9090}, Timeout: time.Second}
+	if c, err := d.Dial("tcp", net.JoinHostPort(nsIP, "7071")); err == nil {
+		_ = c.Close()
+	}
+	listen(t, otherIP, 9090)
+	script := fmt.Sprintf(`import socket
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("%s", 7071)); s.settimeout(2); s.connect(("%s", 9090))`, nsIP, otherIP)
+	if exec.Command("ip", "netns", "exec", ns, "python3", "-c", script).Run() == nil {
+		t.Error("legacy policy: outbound connect on a tuple planted by an inbound SYN connected")
+	}
+	// Outbound is still judged: the container cannot open 9090.
+	listen(t, hostIP, 9090)
+	if connects(ns, hostIP, 9090) {
+		t.Error("legacy policy: outbound :9090 connected")
+	}
+
+	// The source of an inbound packet is whatever the sender wrote: a
+	// neighbour can claim to be otherIP:4444. Only an exposed port may get
+	// the reply path, or a spoofed packet would open any destination.
+	sink, err := net.ListenPacket("udp", net.JoinHostPort(otherIP, "4444"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	reachable := func(port int) bool {
+		t.Helper()
+		if _, err := sink.WriteTo([]byte("x"), &net.UDPAddr{IP: net.ParseIP(nsIP), Port: port}); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`import socket
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u.bind(("%s", %d)); u.sendto(b"leak%d", ("%s", 4444))`, nsIP, port, port, otherIP)
+		run(t, "ip", "netns", "exec", ns, "python3", "-c", script)
+		want := fmt.Sprintf("leak%d", port)
+		_ = sink.SetReadDeadline(time.Now().Add(time.Second))
+		b := make([]byte, 16)
+		for {
+			n, _, err := sink.ReadFrom(b)
+			if err != nil {
+				return false
+			}
+			if string(b[:n]) == want {
+				return true
+			}
+		}
+	}
+	if !reachable(7073) {
+		t.Error("legacy policy: udp reply from exposed port 7073 dropped")
+	}
+	if reachable(7072) {
+		t.Error("legacy policy: udp packet to unexposed port 7072 opened a path to its source")
+	}
+}
+
 func waitEvent(t *testing.T, m *bpf.Manager, what string, match func(types.FlowEvent) bool) {
 	t.Helper()
 	deadline := time.After(3 * time.Second)

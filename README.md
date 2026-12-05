@@ -212,6 +212,15 @@ blocky unpauses it once the policy is removed, also across daemon restarts
 (it remembers which containers it paused in `$BLOCKY_DATA_DIR`). `--network none` containers are
 left alone (`skipped:no-network`).
 
+A policy restricts the connections a container opens. Connections opened *to*
+one of its exposed ports (`EXPOSE` in the image, `--expose`, compose `expose:`,
+or a published `-p` port) are not filtered, and neither are the container's
+replies on them. A server on a port that isn't exposed can't answer under a
+policy: expose it. Only the port is checked, not the peer (a neighbour can
+spoof any source address), so treat an exposed UDP port as a way out to
+whoever can send to it. At most 64 exposed ports (port ranges count each port)
+can be filtered this way; a container with more is quarantined.
+
 Blocky attaches from Docker events, so a container's first packets after
 `start` leave before the filter is in place. If the Docker event stream breaks
 (a Docker restart), blocky lists the running containers again on reconnect and

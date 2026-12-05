@@ -54,6 +54,9 @@ type Policy struct {
 	// Resolvers are the IPv4 DNS servers the container may query when no
 	// port list is set. Filled in from the container's resolv.conf.
 	Resolvers []string `json:"resolvers,omitempty"`
+	// Inbound are the container's exposed ports ("80/tcp", "53/udp"):
+	// flows opened to them from outside, and the replies, are not filtered.
+	Inbound []string `json:"inbound,omitempty"`
 }
 
 // HasRules reports whether the policy has any allow entries (Exact/Suffix/

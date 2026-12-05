@@ -9,6 +9,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +42,9 @@ type Container struct {
 	// NetworkMode is HostConfig.NetworkMode: bridge, host, none, container:<id>
 	// or a network name.
 	NetworkMode string
+	// ExposedPorts are Config.ExposedPorts ("80/tcp"), sorted; published
+	// ports are always among them.
+	ExposedPorts []string
 }
 
 // Event is a container lifecycle transition we care about.
@@ -102,19 +106,27 @@ func (s *sdkClient) Inspect(ctx context.Context, id string) (Container, error) {
 	if info.Config != nil {
 		image = info.Config.Image
 	}
+	var exposed []string
+	if info.Config != nil {
+		for p := range info.Config.ExposedPorts {
+			exposed = append(exposed, string(p))
+		}
+		slices.Sort(exposed)
+	}
 	networkMode := ""
 	if info.HostConfig != nil {
 		networkMode = string(info.HostConfig.NetworkMode)
 	}
 	return Container{
-		ID:          info.ID,
-		Name:        name,
-		Image:       image,
-		PID:         info.State.Pid,
-		Labels:      info.Config.Labels,
-		Status:      info.State.Status,
-		Created:     created,
-		NetworkMode: networkMode,
+		ID:           info.ID,
+		Name:         name,
+		Image:        image,
+		PID:          info.State.Pid,
+		Labels:       info.Config.Labels,
+		Status:       info.State.Status,
+		Created:      created,
+		NetworkMode:  networkMode,
+		ExposedPorts: exposed,
 	}, nil
 }
 
