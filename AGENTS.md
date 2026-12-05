@@ -3,7 +3,7 @@
 ## Build and generated code
 
 - `*_templ.go` files are committed. The templ CLI is pinned as a `tool` in go.mod (`go tool templ`), so a Dependabot bump of `github.com/a-h/templ` needs `task gen:templ` in the same PR; stale output stops compiling (e.g. `undefined: templ.JoinURLErrs`). CI job `generated code` catches this.
-- Dependabot patch/minor PRs auto-merge without waiting for CI (owner decision). Breakage from a bump shows up on the next CI run on main.
+- Dependabot patch/minor PRs merge only after CI passes: `dependabot-auto-merge.yml` waits for the `ci` run on the PR's head commit and then squash-merges that exact commit. If that run fails and a re-run passes, re-run the auto-merge job too.
 - bpf2go output (`internal/bpf/blockybpf_*_bpfel.{go,o}`) is gitignored: run `go generate ./...` before `go build`, `go vet` or golangci-lint, or `internal/bpf` fails to type-check.
 - No clang locally? For type-checking only, a gitignored `internal/bpf/blockybpf_<arch>_bpfel.go` stub declaring `blockyBPFObjects`, `loadBlockyBPFObjects` and the four `blockyBPF*T` key/value structs is enough for `go build`/`go vet`/unit tests. Never commit it.
 - `blocky.c` needs clang >= 18. Debian bookworm's clang-14 fails (the Dockerfile pulls clang-18 from apt.llvm.org); Ubuntu 24.04's default apt `clang` is 18 and works.
@@ -18,6 +18,8 @@
 
 - Runners are GitHub-hosted only (`ubuntu-latest`, `ubuntu-24.04-arm` for native arm64 builds); no Blacksmith runners or `useblacksmith/*` actions (owner decision).
 - Actions are pinned to commit SHAs with a trailing `# vX.Y.Z` comment.
+- No ruleset or required checks on `main` (owner decision; `allow_auto_merge` stays off). The only CI gate is the one in `dependabot-auto-merge.yml`; human PRs rely on reading `gh pr checks` before merging.
+- Auto-merges are done with `GITHUB_TOKEN`, and GitHub doesn't start workflows for pushes made with that token, so a Dependabot merge triggers neither `ci` nor `release-drafter` on `main`. Accepted (no PAT/App): the PR was already tested, and the draft release is rebuilt from all merged PRs on the next non-bot push to `main`. Until then the draft's Dependencies section is stale; run `release-drafter` via workflow_dispatch to refresh it sooner.
 - CI job `bpf load and policy swap` is the only place the program goes through the verifier: `go test -c -tags integration` as the user, then `sudo ./bpf.test` (a `go test` under sudo loses the setup-go PATH). It attaches to a veth in a throwaway netns; ports used there need a listener, so a failed connect means a drop.
 
 ## Releases

@@ -5,17 +5,37 @@ on: pull_request
 permissions:
   contents: write
   pull-requests: write
+  actions: read
 
 jobs:
   merge:
     if: github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
+      # No required checks on main, so wait for this commit's ci run here and
+      # merge only if it passed.
       - if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr merge --squash "$PR_URL"
+        run: |
+          for _ in $(seq 30); do
+            run_id="$(gh run list --workflow ci.yml --commit "$SHA" --event pull_request --json databaseId --jq '.[0].databaseId')"
+            [ -n "$run_id" ] && break
+            sleep 10
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::no ci run found for $SHA"
+            exit 1
+          fi
+          gh run watch "$run_id" --exit-status --interval 30
+          gh pr merge --squash --match-head-commit "$SHA" "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
