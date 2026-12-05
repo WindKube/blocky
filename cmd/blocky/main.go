@@ -96,7 +96,7 @@ func newTapCmd() *cobra.Command {
 	cmd.Flags().StringVar(&verdict, "verdict", "", "filter by verdict: allow|drop")
 	cmd.Flags().StringVar(&format, "format", "pretty", "output format: pretty|json")
 	cmd.Flags().StringVar(&token, "token", os.Getenv("BLOCKY_API_TOKEN"),
-		"API bearer token (defaults to $BLOCKY_API_TOKEN; else $BLOCKY_ADMIN_USERNAME/$BLOCKY_ADMIN_PASSWORD are used)")
+		"API bearer token (defaults to $BLOCKY_API_TOKEN; else $BLOCKY_ADMIN_USERNAME/$BLOCKY_ADMIN_PASSWORD are used, so a daemon set up with BLOCKY_ADMIN_PASSWORD_HASH needs the token)")
 	return cmd
 }
 

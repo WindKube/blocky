@@ -283,10 +283,12 @@ BLOCKY_ADMIN_PASSWORD_HASH='$2y$10$...'   # htpasswd -nbBC 10 "" 'secret' | cut 
 
 API clients send HTTP Basic credentials, or `Authorization: Bearer <token>`
 with the token from `POST /api/v1/auth/token`. The token is derived from the
-credentials: it doesn't expire and changes when the password does. The
-dashboard asks for a login and keeps the token in an HttpOnly cookie.
-`blocky tap` uses `--token`/`$BLOCKY_API_TOKEN`, or the same
-`BLOCKY_ADMIN_*` variables. The password is never logged or shown.
+credentials and a random key blocky keeps in `$BLOCKY_DATA_DIR/api-token.key`:
+it doesn't expire, and changing the password or deleting that file revokes
+it. The dashboard asks for a login and keeps the token in an HttpOnly cookie.
+`blocky tap` uses `--token`/`$BLOCKY_API_TOKEN`, or else `BLOCKY_ADMIN_USERNAME`
+and the plain `BLOCKY_ADMIN_PASSWORD`; with only a password hash set, pass the
+token. The password is never logged or shown.
 
 Tap events carry a single `name` field that holds the TLS SNI (for tcp/443)
 or the DNS QNAME (for udp/53) — so `blocky tap` shows both what was
@@ -315,7 +317,7 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_CT_MAP_SIZE`             | `16384`                       | Connection-tracking map capacity.            |
 | `BLOCKY_DNS_CACHE_PER_CONTAINER` | `1024`                        | Per-container DNS cache size.                |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
-| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Where dashboard and API policies are stored. |
+| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
 | `BLOCKY_LOCK_API_OBJECTS`        | `false`                       | Make API policies read-only in the dashboard. |
 | `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
 | `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |

@@ -41,7 +41,7 @@ type createdPolicyOutput struct {
 }
 
 type nameInput struct {
-	Name string `path:"name" doc:"Container name"`
+	Name string `path:"name" doc:"Container name" pattern:"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"`
 }
 
 func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reconciler) {
@@ -113,7 +113,7 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 		Description: "With origin, returns that source's policy even if it is shadowed. 404 if there is none.",
 		Tags:        []string{"policies"},
 	}, func(_ context.Context, in *struct {
-		Name   string `path:"name" doc:"Container name"`
+		Name   string `path:"name" doc:"Container name" pattern:"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"`
 		Origin string `query:"origin" enum:"docker,file,api,ui"`
 	}) (*policyOutput, error) {
 		p, err := find(in.Name, in.Origin)
@@ -156,7 +156,7 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 		Tags:   []string{"policies"},
 		Errors: []int{http.StatusConflict, http.StatusUnprocessableEntity},
 	}, func(ctx context.Context, in *struct {
-		Name string `path:"name" doc:"Container name"`
+		Name string `path:"name" doc:"Container name" pattern:"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"`
 		Body PolicySpec
 	}) (*createdPolicyOutput, error) {
 		o := object(in.Name, in.Body)

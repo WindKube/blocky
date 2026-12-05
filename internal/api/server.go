@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,11 +52,14 @@ type Deps struct {
 const Prefix = "/api/v1"
 
 // New builds a Server.
-func New(cfg config.Config, log zerolog.Logger, d Deps) *Server {
+func New(cfg config.Config, log zerolog.Logger, d Deps) (*Server, error) {
+	a, err := auth.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("auth: %w", err)
+	}
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.Use(gin.Recovery())
-	a := auth.New(cfg)
 	cop := http.NewCrossOriginProtection()
 	engine.Use(func(c *gin.Context) {
 		if err := cop.Check(c.Request); err != nil {
@@ -81,7 +85,7 @@ func New(cfg config.Config, log zerolog.Logger, d Deps) *Server {
 			Handler:           engine,
 			ReadHeaderTimeout: 5 * time.Second,
 		},
-	}
+	}, nil
 }
 
 // Run blocks until ctx is canceled, then shuts the server down with a 5s grace.

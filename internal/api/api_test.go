@@ -59,7 +59,13 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 	rec := reconciler.New(cfg, zerolog.Nop(), nil, nil, cache, store, labels)
 	hub := tap.New(nil, nil, cache, flows, rec, zerolog.Nop())
 	gin.SetMode(gin.TestMode)
-	s := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store})
+	if cfg.DataDir == "" {
+		cfg.DataDir = dir
+	}
+	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &testServer{t: t, h: s.engine, store: store}
 }
 
@@ -104,6 +110,9 @@ func TestPolicyCRUD(t *testing.T) {
 		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[70000]}`, 422},
 		{"PUT", "/api/v1/policies/web", `{"unknown":1}`, 422},
 		{"PUT", "/api/v1/policies/bad%20name", `{}`, 422},
+		{"PUT", "/api/v1/policies/web%20", `{}`, 422},
+		{"GET", "/api/v1/policies/web%20", "", 422},
+		{"DELETE", "/api/v1/policies/web%20", "", 422},
 		{"DELETE", "/api/v1/policies/cache", "", 204},
 		{"DELETE", "/api/v1/policies/cache", "", 404},
 	}

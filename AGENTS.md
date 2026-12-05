@@ -53,6 +53,7 @@
 - huma ignores path params declared in an embedded struct; declare `path:"..."` fields directly in the input struct.
 - Response lists are always `[]`, never `null` (Terraform providers diff them).
 - Auth is global middleware; public paths are listed in `public()`. Cross-site unsafe requests are rejected for every route (`http.CrossOriginProtection`), which matters because the dashboard cookie also authenticates the API.
-- The bearer token is an HMAC of the username keyed with the password (or hash): no state, survives restarts, revoked only by changing the password.
+- The bearer token is HMAC(key = random `$BLOCKY_DATA_DIR/api-token.key`, username + password or hash). Never key it with the bcrypt hash alone: the hash would then work as a password. Revoked by a password change or deleting the key file.
+- `settings:` env override: an env admin password or hash clears the *other* secret read from the file, or `checkAdmin` sees both and refuses to start.
 - bcrypt check results are cached (last good password) in `auth.Auth`; without it every Basic-auth API call costs ~50ms.
 - `settings:` in the YAML config file is read once at startup by `config.Load`; the policy watcher ignores it (`fileDoc.Settings`). In compose files write bcrypt hashes with `$$` to escape `$`.

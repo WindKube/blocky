@@ -93,7 +93,10 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	do.ProvideValue(i, hub)
 
 	// HTTP/WS server.
-	srv := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store})
+	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store})
+	if err != nil {
+		return err
+	}
 	do.ProvideValue(i, srv)
 
 	log.Info().Str("api_addr", cfg.APIAddr).Str("docker_host", cfg.DockerHost).

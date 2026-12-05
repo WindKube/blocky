@@ -109,6 +109,12 @@ func withFileSettings(cfg Config) (Config, error) {
 	cfg.LockAPIObjects = s.LockAPIObjects
 	cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordHash = s.Admin.Username, s.Admin.Password, s.Admin.PasswordHash
 	path := cfg.ConfigFile
+	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD"); ok {
+		cfg.AdminPasswordHash = ""
+	}
+	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD_HASH"); ok {
+		cfg.AdminPassword = ""
+	}
 	if err := env.Parse(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse env: %w", err)
 	}

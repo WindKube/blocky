@@ -773,6 +773,7 @@ paths:
           required: true
           schema:
             description: Container name
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
             type: string
       responses:
         "204":
@@ -814,6 +815,7 @@ paths:
           required: true
           schema:
             description: Container name
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
             type: string
         - explode: false
           in: query
@@ -851,6 +853,7 @@ paths:
           required: true
           schema:
             description: Container name
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
             type: string
       requestBody:
         content:
