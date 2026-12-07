@@ -63,6 +63,8 @@ document.addEventListener('htmx:wsBeforeMessage', function (e) {
     if (msg === '<!--blocky:reset-->') {
         e.preventDefault();
         heldRows = [];
+        var rows = document.getElementById('flow-rows');
+        if (rows) rows.replaceChildren();
         document.dispatchEvent(new Event('blocky:reset'));
         return;
     }
