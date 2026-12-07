@@ -238,9 +238,9 @@ The YAML file and the dashboard are validated as a whole: an invalid entry
 (bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay
 in force. An invalid file at startup stops the daemon.
 Write the YAML file atomically (write a temporary file, then `mv` it over the
-old one): blocky may read it mid-write. A file without a `containers:` list
-is taken for an unfinished write and ignored; use `containers: []` to remove
-every file policy.
+old one): blocky may read it mid-write. A file with neither a `containers:`
+nor an `exclusions:` list is taken for an unfinished write and ignored; use
+`containers: []` to remove every file policy.
 
 A policy change is swapped into the kernel atomically: every packet sees either
 the old or the new policy, never a mix. Verdicts cached under the old policy
@@ -276,6 +276,44 @@ an unchanged policy is not rewritten, so open connections keep their verdicts
 `blocky cleanup` (with the daemon stopped) removes everything. An upgrade that
 changes the maps' layout, or a new `BLOCKY_CT_MAP_SIZE`, starts with empty maps,
 so containers pass unfiltered until the first sync re-applies their policies.
+
+### Exclusions
+
+Exclusions keep noise out of what blocky collects: an excluded flow is not in
+live traffic, `/api/v1/flows`, the stats, the DNS view or the map. They are
+observability only: an excluded flow is allowed or blocked exactly as the
+policy says. Each matches one of
+
+- an IPv4 address or CIDR range: `192.168.0.0/16`, `10.0.0.5`,
+- a destination port or range, optionally per protocol: `53`, `8000-9000/tcp`,
+- a domain (the SNI or DNS name of the flow): `example.com`, or
+  `*.example.com` for its subdomains (not `example.com` itself),
+
+for every container or, with `container:`, for one. Blocked flows stay visible
+unless `hide-blocked` is set: a blocked connection is usually a signal worth
+seeing (a misconfigured policy or something trying to get out), and hiding it
+should be a deliberate choice. IP and port exclusions for every container are
+applied in the kernel, so their events never take ring-buffer space; domain
+and per-container exclusions are applied when the event reaches userspace.
+Adding one removes what was already collected and matches it. The Rules page
+lists them with how many flows each hid since the daemon started.
+
+```yaml
+exclusions:
+  - match: 192.168.0.0/16
+  - match: 8000-9000/tcp
+    hide-blocked: true
+  - match: "*.internal.example.com"
+    container: web
+```
+
+They come from the YAML file (`exclusions:`, re-read like `containers:`),
+`/api/v1/exclusions` (`$BLOCKY_DATA_DIR/api-exclusions.json`) and the
+dashboard (the Rules page, or ⊘ on a live traffic row;
+`$BLOCKY_DATA_DIR/ui-exclusions.json`), with the same precedence and
+ownership as policies. An exclusion is identified by its match and container.
+At most 256 are in effect. The kernel's parsers keep names up to 31
+characters, so a domain exclusion can't match a longer one.
 
 ### Scope
 
@@ -385,6 +423,10 @@ at `/api/v1/openapi.json` (docs at `/api/v1/docs`) and committed as
 | GET    | `/api/v1/policies/{name}`    | Policy in effect (or `?origin=` a given source's); 404 if none.          |
 | PUT    | `/api/v1/policies/{name}`    | Idempotent create (201) or replace (200); 409 for label/YAML policies.   |
 | DELETE | `/api/v1/policies/{name}`    | 204; 404 if none; 409 for label/YAML policies.                           |
+| GET    | `/api/v1/exclusions[/{id}]`  | Exclusions from every source, with `origin`, `read_only`, `locked` and `hits`. |
+| POST   | `/api/v1/exclusions`         | Create; 409 if any source holds the same match and container.            |
+| PUT    | `/api/v1/exclusions/{id}`    | Replace (a new match or container gives a new `id`); 409 for YAML ones.  |
+| DELETE | `/api/v1/exclusions/{id}`    | 204; 404 if none; 409 for YAML ones.                                     |
 | GET    | `/api/v1/containers[/{id}]`  | Known containers, their policy and status.                               |
 | GET    | `/api/v1/flows`              | Recent flow events.                                                      |
 | GET    | `/api/v1/stats?window=1h`    | Counts, top destinations and per-container verdicts (the overview).      |

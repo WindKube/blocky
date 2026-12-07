@@ -316,3 +316,37 @@ func TestRepliesAndPortCap(t *testing.T) {
 		t.Fatalf("capped edge: %d ports, first %+v", len(capped.Ports), capped.Ports[0])
 	}
 }
+
+func TestPurge(t *testing.T) {
+	g := newGraph(Limits{})
+	g.Observe(ev(0, "192.0.2.1", 443, "noise.test", types.VerdictAllow, types.ReasonSNIAllowed))
+	g.Observe(ev(0, "192.0.2.9", 8080, "", types.VerdictAllow, types.ReasonPortAllowed))
+	g.Observe(ev(0, "192.0.2.9", 8080, "", types.VerdictDrop, types.ReasonPortBlocked))
+	g.Observe(ev(0, "192.0.2.9", 22, "", types.VerdictAllow, types.ReasonPortAllowed))
+	dns := ev(0, "10.0.0.53", 53, "noise.test", types.VerdictAllow, types.ReasonDNSExempt)
+	dns.Protocol = "udp"
+	g.Observe(dns)
+	dns.Name = "keep.test"
+	g.Observe(dns)
+
+	// Hide noise.test and allowed tcp/8080.
+	g.Purge(func(e *types.FlowEvent) bool {
+		return e.Name == "noise.test" || e.DstPort == 8080 && e.Verdict == types.VerdictAllow
+	})
+	s := g.Snapshot(all())
+	if edgeTo(s, "d:noise.test") != nil || nodeByID(s, "d:noise.test") != nil {
+		t.Error("excluded domain still on the map")
+	}
+	ip := edgeTo(s, "ip:192.0.2.9")
+	if ip == nil || len(ip.Ports) != 2 {
+		t.Fatalf("ip edge = %+v, want ports 22 and the dropped 8080", ip)
+	}
+	for _, p := range ip.Ports {
+		if p.Port == 8080 && (p.Allowed != 0 || p.Dropped != 1 || p.Flows != 1) {
+			t.Errorf("8080 = %+v, want only the drop", p)
+		}
+	}
+	if d := edgeTo(s, "dns:10.0.0.53"); d == nil || !slices.Equal(d.Queries, []string{"keep.test"}) {
+		t.Errorf("dns edge = %+v, want only keep.test queried", d)
+	}
+}

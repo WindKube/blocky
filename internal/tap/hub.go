@@ -30,6 +30,12 @@ type Observer interface {
 	Observe(types.FlowEvent)
 }
 
+// Excluder hides flows from everything the hub feeds. Implemented by
+// exclude.Filter.
+type Excluder interface {
+	Excluded(*types.FlowEvent) bool
+}
+
 // SubscriberFilter restricts which events a single subscriber receives.
 type SubscriberFilter struct {
 	Container string        // matches container ID prefix or exact name; empty = all
@@ -41,8 +47,13 @@ type Subscriber struct {
 	id      uint64
 	filter  SubscriberFilter
 	ch      chan types.FlowEvent
+	reset   chan struct{}
 	dropped atomic.Uint64
 }
+
+// Reset receives a value after Purge removed events from the flow cache:
+// what the subscriber already showed may include them.
+func (s *Subscriber) Reset() <-chan struct{} { return s.reset }
 
 // Channel returns the read side of the subscriber's event queue.
 func (s *Subscriber) Channel() <-chan types.FlowEvent { return s.ch }
@@ -58,6 +69,7 @@ type Hub struct {
 	flowCache *FlowCache
 	registry  Registry
 	observer  Observer
+	excluder  Excluder
 	log       zerolog.Logger
 	bufSize   int
 
@@ -87,6 +99,26 @@ func New(in <-chan types.FlowEvent, resolved <-chan bpf.DNSResolved, cache *dns.
 // SetObserver registers o. Call it before Run.
 func (h *Hub) SetObserver(o Observer) { h.observer = o }
 
+// SetExcluder registers x: events it excludes are dropped before the flow
+// cache, the observer and the subscribers. Call it before Run.
+func (h *Hub) SetExcluder(x Excluder) { h.excluder = x }
+
+// Purge removes the cached events hidden reports true for and tells every
+// subscriber to start over.
+func (h *Hub) Purge(hidden func(*types.FlowEvent) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.flowCache != nil {
+		h.flowCache.RemoveIf(hidden)
+	}
+	for _, s := range h.subscribers {
+		select {
+		case s.reset <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Subscribe registers a new subscriber. Caller must Unsubscribe when done.
 func (h *Hub) Subscribe(f SubscriberFilter) *Subscriber {
 	h.mu.Lock()
@@ -100,6 +132,7 @@ func (h *Hub) subscribeLocked(f SubscriberFilter) *Subscriber {
 		id:     h.nextID,
 		filter: f,
 		ch:     make(chan types.FlowEvent, h.bufSize),
+		reset:  make(chan struct{}, 1),
 	}
 	h.subscribers[s.id] = s
 	return s
@@ -162,6 +195,9 @@ func (h *Hub) Run(ctx context.Context) error {
 				return nil
 			}
 			h.decorate(&ev)
+			if h.excluder != nil && h.excluder.Excluded(&ev) {
+				continue
+			}
 			h.publish(ev)
 		case r, ok := <-h.resolved:
 			if !ok {

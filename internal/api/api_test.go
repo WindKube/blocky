@@ -17,6 +17,7 @@ import (
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/exclude"
 	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
@@ -42,7 +43,7 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 	dir := t.TempDir()
 	labels := configsrc.NewDockerLabels()
 	file := filepath.Join(dir, "blocky.yaml")
-	if err := os.WriteFile(file, []byte("containers:\n  - container: db\n    allowed-ports: [5432]\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("containers:\n  - container: db\n    allowed-ports: [5432]\nexclusions:\n  - match: 192.168.0.0/16\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store, err := configsrc.NewStore(zerolog.Nop(), 16, labels,
@@ -58,6 +59,17 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 	if err := store.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	exclusions, err := configsrc.NewExclusionStore(zerolog.Nop(),
+		configsrc.NewFileExclusions(file, time.Hour),
+		configsrc.NewLocalExclusions(configsrc.OriginAPI, filepath.Join(dir, "api-exclusions.json")),
+		configsrc.NewLocalExclusions(configsrc.OriginUI, filepath.Join(dir, "ui-exclusions.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclusions.LockAPI(cfg.LockAPIObjects)
+	if err := exclusions.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
 	cache := dnscache.New(16)
 	flows := tap.NewFlowCache(16)
 	cfg.MaxRulesPerContainer = 16
@@ -68,7 +80,8 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 		cfg.DataDir = dir
 	}
 	g := graph.New(graph.Limits{MaxEdges: 100, MaxDestPerContainer: 100, Retention: time.Hour}, rec)
-	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store, Graph: g})
+	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store, Graph: g,
+		Exclusions: exclusions, Excluded: exclude.NewFilter(nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +109,46 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 		t.Fatalf("decode %q: %v", w.Body.String(), err)
 	}
 	return v
+}
+
+func TestExclusionCRUD(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+	file := exclude.ID("", "192.168.0.0/16")
+	created := decode[ExclusionObject](t, s.do("POST", "/api/v1/exclusions", `{"match":"10.0.0.1/32"}`))
+	if created.Match != "10.0.0.1" || created.Kind != "ip" || created.Origin != "api" || created.ReadOnly || !created.Active {
+		t.Fatalf("created = %+v", created)
+	}
+	cases := []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "/api/v1/exclusions", `{"match":"10.0.0.1"}`, 409},
+		{"POST", "/api/v1/exclusions", `{"match":"192.168.0.0/16"}`, 409},
+		{"POST", "/api/v1/exclusions", `{"match":"fd00::/8"}`, 422},
+		{"POST", "/api/v1/exclusions", `{"match":"*.noise.test","container":"bad name"}`, 422},
+		{"POST", "/api/v1/exclusions", `{"match":"*.noise.test","container":"web","hide_blocked":true}`, 201},
+		{"PUT", "/api/v1/exclusions/" + file, `{"match":"53"}`, 409},
+		{"DELETE", "/api/v1/exclusions/" + file, "", 409},
+		{"GET", "/api/v1/exclusions/" + file, "", 200},
+		{"GET", "/api/v1/exclusions/000000000000", "", 404},
+		{"PUT", "/api/v1/exclusions/" + created.ID, `{"match":"8000-9000/tcp"}`, 200},
+		{"DELETE", "/api/v1/exclusions/" + created.ID, "", 404},
+		{"DELETE", "/api/v1/exclusions/" + exclude.ID("", "8000-9000/tcp"), "", 204},
+	}
+	for _, c := range cases {
+		if w := s.do(c.method, c.path, c.body); w.Code != c.want {
+			t.Errorf("%s %s %s: status %d, want %d: %s", c.method, c.path, c.body, w.Code, c.want, w.Body)
+		}
+	}
+	list := decode[struct{ Exclusions []ExclusionObject }](t, s.do("GET", "/api/v1/exclusions", ""))
+	if len(list.Exclusions) != 2 {
+		t.Fatalf("list = %+v", list.Exclusions)
+	}
+	for _, e := range list.Exclusions {
+		if e.Match == "192.168.0.0/16" && (!e.ReadOnly || e.Origin != "file") {
+			t.Errorf("file exclusion = %+v", e)
+		}
+	}
 }
 
 func TestPolicyCRUD(t *testing.T) {

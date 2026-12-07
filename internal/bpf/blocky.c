@@ -12,6 +12,8 @@
 //   policy_cidrs[{gen, ip}/32+len]    = 1   LPM_TRIE: any flow to the range passes
 //   ct[{ifindex,gen,sip,sport,dip,dport,proto}] = {verdict}  LRU_HASH, BLOCKY_CT_MAP_SIZE
 //   events                                                            RINGBUF 256 KiB
+//   excl_cidrs[ip/len], excl_ports[port], excl_hits[slot]   global exclusions:
+//                                     events emit() leaves out (never a verdict)
 //
 // Userspace writes a new policy under a fresh gen, flips policy_meta[ifindex]
 // (one element update), then deletes the old gen. A packet therefore sees
@@ -49,6 +51,10 @@
 #define NAME_BUF_MASK (NAME_BUF_LEN - 1)
 #define MAX_TLS_EXTS  20
 #define MAX_SNI_PROBE 32
+
+#define EXCL_MAX_RULES    256
+#define EXCL_SLOT_MASK    0x7fff
+#define EXCL_HIDE_BLOCKED 0x8000
 
 #define VERDICT_PENDING 0
 #define VERDICT_ALLOW   1
@@ -105,6 +111,16 @@ struct cidr_key_t {
     __u32 prefixlen;
     __u32 gen;
     __u32 ip; /* network byte order, as iphdr->daddr */
+};
+
+struct excl_cidr_key_t {
+    __u32 prefixlen;
+    __u32 ip; /* network byte order */
+};
+
+struct excl_port_t {
+    __u16 tcp;
+    __u16 udp;
 };
 
 struct rule_key_t {
@@ -240,10 +256,68 @@ struct {
     __uint(max_entries, 256 * 1024);
 } dns_resolved SEC(".maps");
 
+/* Global exclusions. A value is the rule's counter slot + 1, with
+ * EXCL_HIDE_BLOCKED when the rule also hides dropped flows. Only emit()
+ * reads them: an excluded flow is enforced exactly like any other. */
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __type(key, struct excl_cidr_key_t);
+    __type(value, __u16);
+    __uint(max_entries, EXCL_MAX_RULES);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+} excl_cidrs SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, struct excl_port_t);
+    __uint(max_entries, 65536);
+} excl_ports SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(max_entries, EXCL_MAX_RULES);
+} excl_hits SEC(".maps");
+
+static __always_inline int excl_hides(__u16 v, __u8 verdict)
+{
+    return v && (verdict != VERDICT_DENY || (v & EXCL_HIDE_BLOCKED));
+}
+
+/* Global (not inlined) so the verifier checks it once, not at every emit. */
+__attribute__((noinline)) int excluded(__u32 dip, __u16 dport, __u8 proto, __u8 verdict)
+{
+    struct excl_cidr_key_t k = {.prefixlen = 32, .ip = dip};
+    __u16 *v = bpf_map_lookup_elem(&excl_cidrs, &k);
+    __u16 hit = v ? *v : 0;
+    if (!excl_hides(hit, verdict) && (proto == IPPROTO_TCP || proto == IPPROTO_UDP)) {
+        __u32 port = dport;
+        struct excl_port_t *p = bpf_map_lookup_elem(&excl_ports, &port);
+        hit = 0;
+        if (p) {
+            hit = proto == IPPROTO_TCP ? p->tcp : p->udp;
+        }
+    }
+    if (!excl_hides(hit, verdict)) {
+        return 0;
+    }
+    __u32 slot = (hit & EXCL_SLOT_MASK) - 1;
+    __u64 *n = bpf_map_lookup_elem(&excl_hits, &slot);
+    if (n) {
+        *n += 1;
+    }
+    return 1;
+}
+
 static __always_inline void emit(__u32 ifindex, __u32 sip, __u32 dip, __u16 sport, __u16 dport,
                                  __u8 proto, __u8 verdict, __u8 reason, const char *sni,
                                  __u8 sni_len)
 {
+    if (excluded(dip, dport, proto, verdict)) {
+        return;
+    }
     struct flow_event_t *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
     if (!e) {
         return;

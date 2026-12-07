@@ -59,6 +59,15 @@ function overPolicyRows() {
 }
 document.addEventListener('htmx:wsBeforeMessage', function (e) {
     var msg = String(e.detail.message);
+    // Exclusions changed: the server replays the flows still collected.
+    if (msg === '<!--blocky:reset-->') {
+        e.preventDefault();
+        heldRows = [];
+        var rows = document.getElementById('flow-rows');
+        if (rows) rows.replaceChildren();
+        document.dispatchEvent(new Event('blocky:reset'));
+        return;
+    }
     if (msg.lastIndexOf('<tbody', 0) !== 0) return;
     if (window.__blockyPaused) {
         e.preventDefault();
@@ -210,12 +219,14 @@ document.addEventListener('htmx:wsConfigSend', function () { heldRows = []; });
         // A new filter makes the server replay the matching history, so start
         // the table and the chart from scratch. Asking for fresh rows also
         // resumes: while paused the replay would be dropped.
-        document.addEventListener('htmx:wsConfigSend', () => {
+        const restart = () => {
             if (window.__blockyPaused) window.__blockyTogglePause();
             if (tbody) tbody.replaceChildren();
             buckets = newBuckets();
             dirty = true;
-        });
+        };
+        document.addEventListener('htmx:wsConfigSend', restart);
+        document.addEventListener('blocky:reset', restart);
 
         // Shift buckets once a second; redraw only when something changed.
         setInterval(redraw, 1000);

@@ -8,6 +8,7 @@ package graph
 import (
 	"container/list"
 	"context"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -301,6 +302,82 @@ func (g *Graph) Sweep() {
 		}
 		g.remove(e)
 	}
+}
+
+// Purge forgets the flows hidden reports true for. An edge keeps no single
+// flows, so each port's allowed and dropped counts are judged as one event
+// to the destination (to each IP of a domain, all of which must be hidden),
+// and a resolver's queried names one by one.
+func (g *Graph) Purge(hidden func(*types.FlowEvent) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, e := range slices.Collect(maps.Values(g.edges)) {
+		src, dst := g.nodes[e.src], g.nodes[e.dst]
+		var base types.FlowEvent
+		if src.containerID != "" {
+			base.ContainerID, base.ContainerName = src.containerID, src.label
+		}
+		var ips []string
+		switch dst.kind {
+		case KindDomain:
+			base.Name, ips = dst.label, dst.ips
+		case KindIP, KindDNS:
+			ips = []string{dst.label}
+		case KindContainer:
+			if c, ok := g.lookup(dst.containerID); ok {
+				ips = c.IPs
+			}
+		default:
+			continue
+		}
+		if len(ips) == 0 {
+			ips = []string{""}
+		}
+		hide := func(pk portKey, v types.Verdict) bool {
+			for _, ip := range ips {
+				ev := base
+				ev.DstIP, ev.Protocol, ev.Verdict = ip, pk.proto, v
+				if !pk.reply {
+					ev.DstPort = pk.port
+				}
+				if !hidden(&ev) {
+					return false
+				}
+			}
+			return true
+		}
+		for pk, ps := range e.ports {
+			if ps.allowed > 0 && hide(pk, types.VerdictAllow) {
+				ps.flows -= ps.allowed
+				ps.allowed = 0
+			}
+			if ps.dropped > 0 && hide(pk, types.VerdictDrop) {
+				ps.flows -= ps.dropped
+				ps.dropped = 0
+			}
+			if ps.flows == 0 {
+				delete(e.ports, pk)
+			}
+		}
+		if dst.kind == KindDNS {
+			e.queries = slices.DeleteFunc(e.queries, func(q string) bool {
+				ev := base
+				ev.DstIP, ev.DstPort, ev.Protocol, ev.Name, ev.Verdict = dst.label, 53, "udp", q, types.VerdictAllow
+				return hidden(&ev)
+			})
+		}
+		if len(e.ports) == 0 {
+			g.remove(e)
+		}
+	}
+	g.rev++
+}
+
+func (g *Graph) lookup(id string) (types.Container, bool) {
+	if g.reg == nil || id == "" {
+		return types.Container{}, false
+	}
+	return g.reg.Get(id)
 }
 
 // Run sweeps once a minute until ctx is canceled.

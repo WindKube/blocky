@@ -74,6 +74,7 @@ type fileSettings struct {
 		} `yaml:"admin"`
 	} `yaml:"settings"`
 	Containers yaml.Node `yaml:"containers"`
+	Exclusions yaml.Node `yaml:"exclusions"`
 }
 
 // Load parses configuration from the environment and validates basic

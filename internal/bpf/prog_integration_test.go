@@ -5,6 +5,8 @@ package bpf
 import (
 	"encoding/binary"
 	"net"
+	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -341,6 +343,8 @@ func TestProgRun(t *testing.T) {
 		name       string
 		policy     types.Policy
 		quarantine bool
+		exclusions []Exclusion
+		hits       []uint64 // per exclusion after the steps
 		steps      []step
 	}{
 		{
@@ -499,6 +503,27 @@ func TestProgRun(t *testing.T) {
 			},
 		},
 		{
+			name:   "exclusions hide events, never change a verdict",
+			policy: cidrs,
+			exclusions: []Exclusion{
+				{Prefix: netip.MustParsePrefix("192.0.2.0/24")},
+				{PortLo: 22, PortHi: 23, Proto: "tcp"},
+				{PortLo: 3000, PortHi: 3001, HideBlocked: true},
+			},
+			hits: []uint64{2, 0, 2},
+			steps: []step{
+				{name: "excluded range, allowed silently", pkt: tcp4(t, ctrIP, cidrIP, 53000, 5432, syn, nil), want: actOK},
+				{name: "excluded range, ct", pkt: tcp4(t, ctrIP, cidrIP, 53000, 5432, ack, []byte("x")), want: actOK},
+				{name: "dns into excluded range", pkt: udp4(t, ctrIP, net.IPv4(192, 0, 2, 53), 53001, 53, dnsQuery("allowed.test")), want: actOK},
+				{name: "excluded port, blocked stays visible", pkt: tcp4(t, ctrIP, peerIP, 53002, 22, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "tcp-only rule, udp", pkt: udp4(t, ctrIP, peerIP, 53003, 23, []byte{0}), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "hide-blocked range, tcp", pkt: tcp4(t, ctrIP, peerIP, 53004, 3000, syn, nil), want: actShot},
+				{name: "hide-blocked range, udp", pkt: udp4(t, ctrIP, peerIP, 53005, 3001, []byte{0}), want: actShot},
+				{name: "next to the range", pkt: tcp4(t, ctrIP, peerIP, 53006, 3002, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "allowed sni elsewhere", pkt: tcp4(t, ctrIP, peerIP, 53007, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+			},
+		},
+		{
 			name:   "policy swap moves to a new gen",
 			policy: portsOnly,
 			steps: []step{
@@ -517,6 +542,9 @@ func TestProgRun(t *testing.T) {
 			if err := m.policies.write(testIfindex, tt.policy, tt.quarantine); err != nil {
 				t.Fatalf("write policy: %v", err)
 			}
+			if _, err := m.SetExclusions(tt.exclusions); err != nil {
+				t.Fatalf("write exclusions: %v", err)
+			}
 			drainEvents(m)
 			for _, s := range tt.steps {
 				if s.policy != nil {
@@ -533,6 +561,12 @@ func TestProgRun(t *testing.T) {
 					}
 					checkResolved(t, m, s.dns)
 				})
+			}
+			if tt.hits != nil {
+				got, err := m.ExclusionHits()
+				if err != nil || !slices.Equal(got, tt.hits) {
+					t.Errorf("exclusion hits = %v, %v; want %v", got, err, tt.hits)
+				}
 			}
 		})
 	}

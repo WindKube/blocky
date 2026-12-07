@@ -201,7 +201,7 @@ func (h *Handler) editTarget(c *gin.Context, allow bool) {
 	h.audit(c, name, verb+" "+t.String(), after)
 	text := fmt.Sprintf("%s %s for %s.", map[bool]string{true: "Allowed", false: "Blocked"}[allow], label, name)
 	h.toast(c, components.Toast{Text: text + changeNote(before, after),
-		Undo: &components.Undo{Container: name, Before: rulesJSON(before), After: rulesJSON(&after)}})
+		Undo: &components.Undo{URL: "/rules/" + name + "/undo", Vals: map[string]string{"before": rulesJSON(before), "after": rulesJSON(&after)}}})
 }
 
 func changeNote(before *configsrc.Object, after configsrc.Object) string {

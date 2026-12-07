@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,6 +55,7 @@ func (e Entry) Active() bool { return e.ShadowedBy == "" }
 // the Store so ownership is enforced in one place: an actor may only touch
 // objects held by the source of its own origin.
 type Store struct {
+	notifier
 	log      zerolog.Logger
 	maxRules int
 	sources  []Source
@@ -63,9 +63,6 @@ type Store struct {
 
 	mu   sync.Mutex // serializes loads and writes
 	snap sync.Map   // Origin -> []Object
-
-	subsMu sync.Mutex
-	subs   []chan struct{}
 }
 
 // NewStore builds a Store over sources, at most one per origin.
@@ -101,16 +98,6 @@ func (s *Store) Start(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// Subscribe returns a channel that receives a value after the effective
-// configuration may have changed. Notifications coalesce.
-func (s *Store) Subscribe() <-chan struct{} {
-	ch := make(chan struct{}, 1)
-	s.subsMu.Lock()
-	s.subs = append(s.subs, ch)
-	s.subsMu.Unlock()
-	return ch
 }
 
 // Resolve returns the effective object for a container name: the valid
@@ -174,18 +161,7 @@ func (s *Store) LockAPI(on bool) { s.lockAPI = on }
 // Besides its own objects, the dashboard may edit API objects (unless
 // locked) and the API may adopt dashboard objects.
 func (s *Store) CanEdit(actor, owner Origin) bool {
-	if !s.Writable(actor) {
-		return false
-	}
-	switch {
-	case actor == owner:
-		return true
-	case actor == OriginAPI && owner == OriginUI:
-		return true
-	case actor == OriginUI && owner == OriginAPI:
-		return !s.lockAPI
-	}
-	return false
+	return s.Writable(actor) && canEdit(actor, owner, s.lockAPI)
 }
 
 // Create adds a new object owned by actor. The name must not be defined by
@@ -281,13 +257,6 @@ func (s *Store) Edit(ctx context.Context, actor Origin, name string,
 	changed = true
 	after, found = s.Resolve(name)
 	return after, found, nil
-}
-
-// Unsubscribe stops notifications on a channel from Subscribe.
-func (s *Store) Unsubscribe(ch <-chan struct{}) {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	s.subs = slices.DeleteFunc(s.subs, func(c chan struct{}) bool { return c == ch })
 }
 
 func (s *Store) put(ctx context.Context, actor Origin, o Object, create, update bool) (created bool, err error) {
@@ -446,15 +415,4 @@ func (s *Store) reloadLocked(ctx context.Context, src Source) error {
 	}
 	s.snap.Store(src.Origin(), out)
 	return nil
-}
-
-func (s *Store) notify() {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	for _, ch := range s.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }

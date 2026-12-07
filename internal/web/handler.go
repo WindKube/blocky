@@ -37,8 +37,10 @@ import (
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/exclude"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
+	"blocky/internal/types"
 	"blocky/internal/web/static"
 	"blocky/internal/web/views"
 	"blocky/internal/web/views/components"
@@ -56,6 +58,8 @@ type Handler struct {
 	cfg   config.Config
 	store *configsrc.Store
 	auth  *auth.Auth
+	excl  *configsrc.ExclusionStore
+	exf   *exclude.Filter
 }
 
 // New builds a Handler. All collaborators are required except a, which is
@@ -82,6 +86,15 @@ func (h *Handler) Register(r *gin.Engine) {
 	writes.POST("/:name/allow", h.AllowTarget)
 	writes.POST("/:name/block", h.BlockTarget)
 	writes.POST("/:name/undo", h.UndoTarget)
+	if h.excl != nil {
+		ex := r.Group("/exclusions", sameOrigin(http.NewCrossOriginProtection()))
+		ex.POST("", h.CreateExclusion)
+		ex.POST("/:id", h.UpdateExclusion)
+		ex.POST("/:id/delete", h.DeleteExclusion)
+		quick := r.Group("/exclude", sameOrigin(http.NewCrossOriginProtection()))
+		quick.POST("", h.Exclude)
+		quick.POST("/undo", h.UndoExclude)
+	}
 	r.GET("/settings", h.SettingsPage)
 	r.GET("/login", h.LoginPage)
 	r.POST("/login", h.Login)
@@ -185,7 +198,7 @@ func (h *Handler) RulesPage(c *gin.Context) {
 	for _, ct := range h.rec.Snapshot() {
 		status[ct.Name] = ct.Status
 	}
-	render(c, views.Rules(views.RulesData{
+	d := views.RulesData{
 		Meta: views.PageMeta{
 			View:   "rules",
 			Title:  "Rules",
@@ -201,7 +214,21 @@ func (h *Handler) RulesPage(c *gin.Context) {
 		},
 		Notice: c.Query("ok"),
 		Error:  c.Query("error"),
-	}))
+	}
+	if h.excl != nil {
+		d.Exclusions = &views.ExclusionsData{
+			Entries:  h.excl.Entries(),
+			Writable: h.excl.Writable(configsrc.OriginUI),
+			Editable: map[configsrc.Origin]bool{
+				configsrc.OriginUI:  h.excl.CanEdit(configsrc.OriginUI, configsrc.OriginUI),
+				configsrc.OriginAPI: h.excl.CanEdit(configsrc.OriginUI, configsrc.OriginAPI),
+			},
+		}
+		if h.exf != nil {
+			d.Exclusions.Hits = h.exf.Hits()
+		}
+	}
+	render(c, views.Rules(d))
 }
 
 // CreateRule handles the dashboard's "new policy" form.
@@ -362,6 +389,9 @@ func (h *Handler) CacheSnapshot(c *gin.Context) {
 	order := []key{}
 	for _, e := range snap {
 		k := key{container: h.containerLabelFor(e.Ifindex), name: e.Name}
+		if h.hidden(&types.FlowEvent{ContainerName: k.container, Name: e.Name, DstIP: e.IP, Verdict: types.VerdictAllow}) {
+			continue
+		}
 		if existing, ok := grouped[k]; ok {
 			existing.IPs = append(existing.IPs, e.IP)
 			continue

@@ -56,6 +56,24 @@ func (c *FlowCache) Snapshot() []types.FlowEvent {
 	return out
 }
 
+// RemoveIf drops the events drop reports true for, keeping the others in
+// order.
+func (c *FlowCache) RemoveIf(drop func(*types.FlowEvent) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	start := (c.head - c.n + len(c.buf)) % len(c.buf)
+	kept := make([]types.FlowEvent, 0, c.n)
+	for i := 0; i < c.n; i++ {
+		if ev := c.buf[(start+i)%len(c.buf)]; !drop(&ev) {
+			kept = append(kept, ev)
+		}
+	}
+	clear(c.buf)
+	copy(c.buf, kept)
+	c.n = len(kept)
+	c.head = c.n % len(c.buf)
+}
+
 // Len returns the current number of cached events.
 func (c *FlowCache) Len() int {
 	c.mu.Lock()

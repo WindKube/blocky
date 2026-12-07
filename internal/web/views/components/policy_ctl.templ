@@ -31,11 +31,10 @@ type Toast struct {
 	Undo *Undo
 }
 
-// Undo carries the policy before and after a change, as JSON rule sets.
+// Undo is the request that reverts a change.
 type Undo struct {
-	Container string
-	Before    string
-	After     string
+	URL  string
+	Vals map[string]string
 }
 
 // PolicyCtlUpdate re-renders every copy of a control after a policy change.
@@ -95,12 +94,34 @@ templ PolicyToast(t Toast) {
 				<button
 					type="button"
 					class="btn"
-					hx-post={ "/rules/" + t.Undo.Container + "/undo" }
-					hx-vals={ templ.JSONString(map[string]string{"before": t.Undo.Before, "after": t.Undo.After}) }
+					hx-post={ t.Undo.URL }
+					hx-vals={ templ.JSONString(t.Undo.Vals) }
 					hx-target="#policy-toast"
 				>Undo</button>
 			}
 		</div>
+	}
+}
+
+// excludeMenu offers to exclude a live row by each of matches.
+templ excludeMenu(matches []string) {
+	if len(matches) > 0 {
+		<details class="xmenu">
+			<summary class="pctl__btn" title="Exclude: stop collecting flows like this one (enforcement is unchanged)" aria-label="Exclude">⊘</summary>
+			<div class="xmenu__list">
+				for _, m := range matches {
+					<button
+						type="button"
+						class="btn"
+						aria-label={ "exclude " + m }
+						title={ "Hide every flow to " + m + " from blocky, for all containers. Blocked flows stay visible." }
+						hx-post="/exclude"
+						hx-vals={ templ.JSONString(map[string]string{"match": m}) }
+						hx-target="#policy-toast"
+					>hide { m }</button>
+				}
+			</div>
+		</details>
 	}
 }
 

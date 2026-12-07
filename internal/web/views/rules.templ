@@ -20,6 +20,16 @@ type RulesData struct {
 	Editable map[configsrc.Origin]bool
 	Notice   string
 	Error    string
+	// Exclusions is nil when the daemon serves none.
+	Exclusions *ExclusionsData
+}
+
+// ExclusionsData is the Exclusions card of /rules.
+type ExclusionsData struct {
+	Entries  []configsrc.ExclusionEntry
+	Hits     map[string]uint64
+	Writable bool
+	Editable map[configsrc.Origin]bool
 }
 
 const inputStyle = "background:var(--bg-sunken); border:1px solid var(--border); border-radius:6px; padding:6px 8px; color:inherit; font:inherit; min-width:0;"
@@ -62,7 +72,103 @@ templ Rules(d RulesData) {
 				}
 			}
 		</div>
+		if d.Exclusions != nil {
+			@exclusionsCard(*d.Exclusions)
+		}
 	}
+}
+
+templ exclusionsCard(d ExclusionsData) {
+	<div class="card" id="exclusions" style="margin-top:12px;">
+		<div class="card__head">
+			<div class="card__title"><span>Exclusions</span></div>
+			<span class="card__sub">not collected: hidden from live traffic, stats, DNS and the map · still enforced · precedence: config file › api › dashboard</span>
+		</div>
+		if d.Writable {
+			<div class="card__body">
+				@exclusionForm("/exclusions", configsrc.Exclusion{}, "Add")
+			</div>
+		}
+		if len(d.Entries) == 0 {
+			<div class="empty">No exclusions.</div>
+		} else {
+			for _, e := range d.Entries {
+				@exclusionGroup(e, d.Hits[e.ID], d.Editable[e.Origin])
+			}
+		}
+	</div>
+}
+
+templ exclusionForm(action string, e configsrc.Exclusion, submit string) {
+	<form method="post" action={ templ.SafeURL(action) } style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+		<input name="match" required value={ e.Match } placeholder="192.168.0.0/16, 8000-9000/tcp, *.example.com" aria-label="Exclusion match" title="An IPv4 address or range, a port or port range (optional /tcp or /udp), or a domain (*.example.com for its subdomains)" style={ inputStyle + "flex:2;" }/>
+		<input name="container" value={ e.Container } placeholder="all containers" aria-label="Exclusion container" style={ inputStyle + "flex:1;" }/>
+		<label class="muted" style="display:flex; align-items:center; gap:4px; font-size:12px;" title="Blocked flows stay visible unless this is checked: a blocked connection is a security signal">
+			<input type="checkbox" name="hide_blocked" value="true" checked?={ e.HideBlocked }/>
+			hide blocked too
+		</label>
+		<button type="submit" class="btn is-primary">{ submit }</button>
+	</form>
+}
+
+templ exclusionGroup(e configsrc.ExclusionEntry, hits uint64, editable bool) {
+	<div class="rule-group" data-exclusion={ e.Match } data-origin={ string(e.Origin) }>
+		<div class="rule-group__title">
+			<div style="display:flex; flex-direction:column; min-width:0; gap:2px;">
+				<span class="cont__name mono">{ e.Match }</span>
+				<span>
+					<span class="badge is-muted">{ originLabel(e.Origin) }</span>
+					<span class="badge is-muted">{ e.Kind }</span>
+					if e.Locked {
+						<span class="badge is-info">managed by infrastructure as code</span>
+					}
+					if !e.Active() {
+						<span class="badge is-muted">shadowed by { originLabel(e.ShadowedBy) }</span>
+					} else {
+						<span class="badge is-info" data-testid="exclusion-hits">{ fmt.Sprintf("%d hidden", hits) }</span>
+					}
+				</span>
+			</div>
+		</div>
+		<div class="rule-group__lists">
+			<div class="rule-group__row">
+				<span class="k">containers</span>
+				<div class="vs">
+					if e.Container == "" {
+						<span class="muted">all</span>
+					} else {
+						<span class="label-chip mono"><span class="v">{ e.Container }</span></span>
+					}
+				</div>
+			</div>
+			<div class="rule-group__row">
+				<span class="k">blocked</span>
+				<div class="vs">
+					if e.HideBlocked {
+						<span class="muted">hidden too</span>
+					} else {
+						<span class="muted">still shown</span>
+					}
+				</div>
+			</div>
+			if editable {
+				<div class="rule-group__row">
+					<span class="k">edit</span>
+					<div class="vs" style="flex-direction:column; align-items:stretch; gap:6px;">
+						@exclusionForm("/exclusions/"+e.ID, e.Exclusion, "Save")
+						<form method="post" action={ templ.SafeURL("/exclusions/" + e.ID + "/delete") }>
+							<button type="submit" class="btn" aria-label={ "Delete exclusion " + e.Match }>Delete</button>
+						</form>
+					</div>
+				</div>
+			} else {
+				<div class="rule-group__row">
+					<span class="k">read-only</span>
+					<span class="muted">{ exclusionReadOnly(e) }</span>
+				</div>
+			}
+		</div>
+	</div>
 }
 
 templ ruleForm(action string, o configsrc.Object, withName bool) {
@@ -197,6 +303,16 @@ func ReadOnlyReason(o configsrc.Object) string {
 		return "managed through the REST API (infrastructure as code) and locked in the dashboard; change it there"
 	}
 	return "owned by " + originLabel(o.Origin) + "; change it there"
+}
+
+func exclusionReadOnly(e configsrc.ExclusionEntry) string {
+	switch e.Origin {
+	case configsrc.OriginFile:
+		return "defined in " + e.Ref + "; edit the file to change it"
+	case configsrc.OriginAPI:
+		return "managed through the REST API (infrastructure as code) and locked in the dashboard; change it there"
+	}
+	return "owned by " + originLabel(e.Origin) + "; change it there"
 }
 
 func statusBadge(s string) string {
