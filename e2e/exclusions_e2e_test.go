@@ -35,6 +35,22 @@ func noFlow(t *testing.T, d *helpers.Daemon, desc string, ok func(types.FlowEven
 	}
 }
 
+// waitNoFlow waits until /api/v1/flows holds no event matching ok: a purge
+// runs after the write that triggers it returns.
+func waitNoFlow(t *testing.T, d *helpers.Daemon, desc string, ok func(types.FlowEvent) bool) {
+	t.Helper()
+	helpers.Eventually(t, 10*time.Second, func() bool {
+		var out struct{ Flows []types.FlowEvent }
+		d.JSON(t, "/api/v1/flows", &out)
+		for _, ev := range out.Flows {
+			if ok(ev) {
+				return false
+			}
+		}
+		return true
+	}, func() string { return desc + ": excluded flows still collected" })
+}
+
 func toTarget(ip string) func(types.FlowEvent) bool {
 	return func(ev types.FlowEvent) bool { return ev.DstIP == ip }
 }
@@ -127,7 +143,7 @@ func TestExclusions(t *testing.T) {
 
 	t.Run("rules page and api", func(t *testing.T) {
 		wantFormOK(t, d, "/exclusions", url.Values{"match": {"*.test"}, "container": {c.Name}})
-		noFlow(t, d, "after the dashboard exclusion", func(ev types.FlowEvent) bool {
+		waitNoFlow(t, d, "after the dashboard exclusion", func(ev types.FlowEvent) bool {
 			return ev.ContainerName == c.Name && ev.Verdict == types.VerdictAllow && ev.Name == allowed
 		})
 		id := exclude.ID(c.Name, "*.test")
