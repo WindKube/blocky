@@ -159,3 +159,4 @@
 - Every exclusion change runs `Hub.Purge` + `Graph.Purge` (idempotent). Purge signals `Subscriber.Reset()`; `/ws` then sends `<!--blocky:reset-->` (app.js clears table and chart) and replays. Graph edges keep no single flows: purge judges each port's allowed/dropped counts as one synthetic event (every IP of a domain node must be hidden).
 - One YAML file, two readers (`File`, `FileExclusions`), each with its own `poller`: a shared change hash would let one reader hide a change from the other. A document with neither `containers:` nor `exclusions:` after the first load is a cut write.
 - IDs are `exclude.ID(container, canonical match)`; canonicalize before comparing (`10.0.0.1/32` == `10.0.0.1`). Changing match or container changes the ID (PUT returns the new one).
+- The e2e job doesn't run `go generate`: `./e2e` must not import anything that reaches `internal/bpf` (`internal/exclude` does). Check with `go list -deps -tags e2e ./e2e | grep internal/bpf`.

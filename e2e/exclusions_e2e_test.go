@@ -10,17 +10,31 @@ import (
 	"time"
 
 	"blocky/e2e/helpers"
-	"blocky/internal/exclude"
 	"blocky/internal/types"
 	pw "github.com/mxschmitt/playwright-go"
 )
 
 type exclusion struct {
-	ID       string `json:"id"`
-	Match    string `json:"match"`
-	Origin   string `json:"origin"`
-	ReadOnly bool   `json:"read_only"`
-	Hits     uint64 `json:"hits"`
+	Container string `json:"container"`
+	ID        string `json:"id"`
+	Match     string `json:"match"`
+	Origin    string `json:"origin"`
+	ReadOnly  bool   `json:"read_only"`
+	Hits      uint64 `json:"hits"`
+}
+
+// findExclusion returns the exclusion in effect for match and container.
+func findExclusion(t *testing.T, d *helpers.Daemon, container, match string) exclusion {
+	t.Helper()
+	var out struct{ Exclusions []exclusion }
+	d.JSON(t, "/api/v1/exclusions", &out)
+	for _, e := range out.Exclusions {
+		if e.Match == match && e.Container == container {
+			return e
+		}
+	}
+	t.Fatalf("no exclusion %q for %q in %+v", match, container, out.Exclusions)
+	return exclusion{}
 }
 
 // noFlow fails if /api/v1/flows holds an event matching ok.
@@ -80,8 +94,7 @@ func TestExclusions(t *testing.T) {
 		if v := graphEdge(t, d, c.Name, allowed); v != "" {
 			t.Errorf("map edge to %s: %q, want none", allowed, v)
 		}
-		var e exclusion
-		d.JSON(t, "/api/v1/exclusions/"+exclude.ID("", p.TargetIP), &e)
+		e := findExclusion(t, d, "", p.TargetIP)
 		if e.Origin != "file" || !e.ReadOnly || e.Hits == 0 {
 			t.Errorf("file exclusion = %+v, want read-only with hits", e)
 		}
@@ -146,9 +159,8 @@ func TestExclusions(t *testing.T) {
 		waitNoFlow(t, d, "after the dashboard exclusion", func(ev types.FlowEvent) bool {
 			return ev.ContainerName == c.Name && ev.Verdict == types.VerdictAllow && ev.Name == allowed
 		})
-		id := exclude.ID(c.Name, "*.test")
-		var e exclusion
-		d.JSON(t, "/api/v1/exclusions/"+id, &e)
+		e := findExclusion(t, d, c.Name, "*.test")
+		id := e.ID
 		if e.Origin != "ui" || e.ReadOnly {
 			t.Errorf("dashboard exclusion = %+v", e)
 		}
