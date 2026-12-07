@@ -30,6 +30,7 @@ type Manager struct {
 	links map[int]attachedLinks // ifindex -> attached pair
 
 	policies *policyTable
+	excl     exclusionTable
 
 	pinDir   string
 	restored []int // ifindexes whose pinned links New adopted

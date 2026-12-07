@@ -18,6 +18,9 @@ import (
 // than this, so replaying the rest of the flow cache is wasted bandwidth.
 const maxReplayRows = 500
 
+// resetMessage tells app.js to clear the table and the chart before a replay.
+const resetMessage = "<!--blocky:reset-->"
+
 // maxTrackedCtls bounds the policy controls a connection keeps up to date.
 const maxTrackedCtls = 500
 
@@ -73,14 +76,18 @@ func (h *Handler) WS(c *gin.Context) {
 	writeRow := func(ev types.FlowEvent) error {
 		buf.Reset()
 		var row []components.PolicyCtl
+		var excl []string
 		if withPolicy {
 			for _, t := range flowTargets(ev) {
 				pc := h.policyCtl(ev.ContainerName, t)
 				row = append(row, pc)
 				ctls.add(pc, ev.ContainerName, t)
 			}
+			if h.canExclude() {
+				excl = excludeTargets(ev)
+			}
 		}
-		if err := components.FlowRow(ev, withPolicy, row).Render(ctx, &buf); err != nil {
+		if err := components.FlowRow(ev, withPolicy, row, excl).Render(ctx, &buf); err != nil {
 			h.log.Warn().Err(err).Msg("render flow row")
 			return err
 		}
@@ -120,6 +127,16 @@ func (h *Handler) WS(c *gin.Context) {
 		return nil
 	}
 
+	// restart replays the cache after the page cleared its table.
+	restart := func() error {
+		ctls.reset()
+		recent := h.hub.Recent()
+		if n := len(recent); n > 0 && recent[n-1].Seq > lastSeq {
+			lastSeq = recent[n-1].Seq
+		}
+		return replay(recent)
+	}
+
 	if err := replay(snapshot); err != nil {
 		return
 	}
@@ -131,13 +148,15 @@ func (h *Handler) WS(c *gin.Context) {
 			if err := writeCtls(); err != nil {
 				return
 			}
-		case filter = <-filters:
-			ctls.reset()
-			recent := h.hub.Recent()
-			if n := len(recent); n > 0 && recent[n-1].Seq > lastSeq {
-				lastSeq = recent[n-1].Seq
+		case <-sub.Reset():
+			// Exclusions changed: rows on the page may be hidden now.
+			buf.Reset()
+			buf.WriteString(resetMessage)
+			if err := write(); err != nil || restart() != nil {
+				return
 			}
-			if err := replay(recent); err != nil {
+		case filter = <-filters:
+			if err := restart(); err != nil {
 				return
 			}
 		case ev, ok := <-sub.Channel():
@@ -147,7 +166,7 @@ func (h *Handler) WS(c *gin.Context) {
 			if ev.Seq != 0 && ev.Seq <= lastSeq {
 				continue
 			}
-			if !filter.Matches(&ev) {
+			if !filter.Matches(&ev) || h.hidden(&ev) {
 				continue
 			}
 			if err := writeRow(ev); err != nil {

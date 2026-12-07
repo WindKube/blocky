@@ -149,3 +149,13 @@
 - Kernel floor is 6.6, from TCX (`Attach` has no classic-TC fallback). Measured: on 6.1 the program loads and every `TestProgRun` case passes, only the attach is missing; 5.15 fails in the verifier on `bpf_loop` (helper 181, 5.17).
 - `New` runs `checkKernel` (`features.go`) before loading: ring buffer, LPM trie, LRU hash, `bpf_loop` from sched_cls, and TCX (an attach to a nonexistent ifindex gives `ENODEV` when TCX exists). The error lists every missing feature with the release that added it. When blocky.c or the manager starts needing a newer kernel feature, add its probe there and move the floor in README.
 - No BPF coverage (bpfcov): it builds an instrumented object with its own LLVM pass and runs it through its own libbpf loader, so it can't measure the bpf2go object cilium/ebpf loads without a second build and loader.
+
+## Exclusions (`internal/exclude`, `configsrc/exclusions.go`)
+
+- Observability only: never touch a verdict. In `blocky.c` only `emit()` calls `excluded()`, a global `noinline` function so the verifier checks it once instead of at ~20 inlined emit sites (keeps veristat flat).
+- `exclude.Filter` is the authority: the hub drops every event it excludes before the flow cache, observer and subscribers. The kernel maps (`excl_cidrs` LPM, `excl_ports` array of 65536 `{tcp, udp}`, `excl_hits` per-CPU counters) are only a fast path for global IP/port rules; domain and per-container rules stay in userspace. Not pinned: rewritten at startup.
+- Kernel and userspace semantics are "hidden if any rule hides it": a CIDR hit that keeps a blocked flow (no `hide-blocked`) still falls through to the port map, and to userspace.
+- Counter slot i = i-th kernel rule. `SetExclusions` returns and zeroes the old slots; `Filter` folds them into per-ID totals, so hits survive rule changes.
+- Every exclusion change runs `Hub.Purge` + `Graph.Purge` (idempotent). Purge signals `Subscriber.Reset()`; `/ws` then sends `<!--blocky:reset-->` (app.js clears table and chart) and replays. Graph edges keep no single flows: purge judges each port's allowed/dropped counts as one synthetic event (every IP of a domain node must be hidden).
+- One YAML file, two readers (`File`, `FileExclusions`), each with its own `poller`: a shared change hash would let one reader hide a change from the other. A document with neither `containers:` nor `exclusions:` after the first load is a cut write.
+- IDs are `exclude.ID(container, canonical match)`; canonicalize before comparing (`10.0.0.1/32` == `10.0.0.1`). Changing match or container changes the ID (PUT returns the new one).

@@ -265,6 +265,96 @@ components:
           format: uri
           type: string
       type: object
+    ExclusionObject:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ExclusionObject.json
+          format: uri
+          readOnly: true
+          type: string
+        active:
+          description: This copy is the one in effect.
+          type: boolean
+        container:
+          type: string
+        hide_blocked:
+          type: boolean
+        hits:
+          description: Flows hidden by it since the daemon started.
+          format: int64
+          minimum: 0
+          type: integer
+        id:
+          description: "Stable ID, derived from match and container: changing either gives a new ID."
+          type: string
+        kind:
+          enum:
+            - ip
+            - port
+            - domain
+          type: string
+        locked:
+          description: The dashboard cannot change it (BLOCKY_LOCK_API_OBJECTS).
+          type: boolean
+        match:
+          description: Canonical form of the match.
+          type: string
+        origin:
+          description: "Source holding the exclusion: the YAML file, this API, or the dashboard (ui)."
+          enum:
+            - file
+            - api
+            - ui
+          type: string
+        read_only:
+          description: The API cannot change or delete it (the YAML file).
+          type: boolean
+        ref:
+          description: Where the source keeps it.
+          type: string
+        shadowed_by:
+          description: Origin of the higher-precedence copy in effect instead.
+          type: string
+      required:
+        - id
+        - match
+        - kind
+        - hide_blocked
+        - origin
+        - active
+        - read_only
+        - locked
+        - hits
+      type: object
+    ExclusionSpec:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ExclusionSpec.json
+          format: uri
+          readOnly: true
+          type: string
+        container:
+          description: "Only hide flows of the container with this name. Empty: every container."
+          pattern: ^([a-zA-Z0-9][a-zA-Z0-9_.-]*)?$
+          type: string
+        hide_blocked:
+          description: "Also hide dropped flows. By default they stay visible: a blocked connection is a security signal."
+          type: boolean
+        match:
+          description: "What to hide: an IPv4 address or CIDR range (192.168.0.0/16), a port or port range with an optional protocol (53, 8000-9000/tcp), or a domain (example.com; *.example.com for its subdomains). IPv6 is rejected."
+          examples:
+            - 192.168.0.0/16
+          minLength: 1
+          type: string
+      required:
+        - match
+      type: object
     FlowEvent:
       additionalProperties: false
       properties:
@@ -435,6 +525,25 @@ components:
             - "null"
       required:
         - entries
+      type: object
+    List-exclusionsResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/List-exclusionsResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        exclusions:
+          items:
+            $ref: "#/components/schemas/ExclusionObject"
+          type:
+            - array
+            - "null"
+      required:
+        - exclusions
       type: object
     List-policiesResponse:
       additionalProperties: false
@@ -919,6 +1028,197 @@ paths:
       summary: IP to name mappings learned from DNS responses
       tags:
         - status
+  /api/v1/exclusions:
+    get:
+      description: "Excluded flows are not collected: not in live traffic, flows, stats, DNS or the graph. They are still allowed or blocked exactly as the policy says."
+      operationId: list-exclusions
+      parameters:
+        - description: Only exclusions from this source
+          explode: false
+          in: query
+          name: origin
+          schema:
+            description: Only exclusions from this source
+            enum:
+              - file
+              - api
+              - ui
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/List-exclusionsResponse"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: List traffic exclusions from every config source
+      tags:
+        - exclusions
+    post:
+      description: Already collected flows it matches are removed. 409 if any source holds the same match and container.
+      operationId: create-exclusion
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExclusionSpec"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExclusionObject"
+          description: Created
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+      summary: Create an exclusion
+      tags:
+        - exclusions
+  /api/v1/exclusions/{id}:
+    delete:
+      description: 404 if there is none, 409 if only the YAML file defines it.
+      operationId: delete-exclusion
+      parameters:
+        - description: Exclusion ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Exclusion ID
+            pattern: ^[0-9a-f]{12}$
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+      summary: Delete an exclusion
+      tags:
+        - exclusions
+    get:
+      operationId: get-exclusion
+      parameters:
+        - description: Exclusion ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Exclusion ID
+            pattern: ^[0-9a-f]{12}$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExclusionObject"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Get the exclusion in effect with an ID
+      tags:
+        - exclusions
+    put:
+      description: "A dashboard exclusion is adopted: it becomes an API one. A new match or container gives it a new ID, returned in the response. 404 if there is none, 409 if the YAML file defines it."
+      operationId: put-exclusion
+      parameters:
+        - description: Exclusion ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Exclusion ID
+            pattern: ^[0-9a-f]{12}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExclusionSpec"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExclusionObject"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+      summary: Replace an exclusion
+      tags:
+        - exclusions
   /api/v1/flows:
     get:
       operationId: flows

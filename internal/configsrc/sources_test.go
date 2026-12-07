@@ -223,8 +223,10 @@ func TestFileRejectsMissingContainersAfterLoad(t *testing.T) {
 			t.Errorf("%q accepted after a load", doc)
 		}
 	}
-	write("containers: []\n")
-	if objs, err := f.Load(t.Context()); err != nil || len(objs) != 0 {
-		t.Errorf("explicit empty list: %v, %v", objs, err)
+	for _, doc := range []string{"containers: []\n", "exclusions: []\n"} {
+		write(doc)
+		if objs, err := f.Load(t.Context()); err != nil || len(objs) != 0 {
+			t.Errorf("%q: %v, %v", doc, objs, err)
+		}
 	}
 }

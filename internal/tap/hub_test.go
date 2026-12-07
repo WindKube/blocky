@@ -256,3 +256,59 @@ func TestHub_ObserverSeesEveryEvent(t *testing.T) {
 		t.Fatalf("observed seqs = %v, want [1 2 3]", rec.seqs)
 	}
 }
+
+type excludePort uint16
+
+func (p excludePort) Excluded(ev *types.FlowEvent) bool { return ev.DstPort == uint16(p) }
+
+func TestHub_ExcludedEventsAreNotCollected(t *testing.T) {
+	in := make(chan types.FlowEvent, 8)
+	flows := tap.NewFlowCache(8)
+	h := tap.New(in, nil, nil, flows, &fakeRegistry{}, zerolog.Nop())
+	rec := &recorder{}
+	h.SetObserver(rec)
+	h.SetExcluder(excludePort(5353))
+	s := h.Subscribe(tap.SubscriberFilter{})
+	for _, port := range []uint16{443, 5353, 80} {
+		in <- types.FlowEvent{DstPort: port, Verdict: types.VerdictAllow}
+	}
+	close(in)
+	_ = h.Run(context.Background())
+	if len(rec.seqs) != 2 || flows.Len() != 2 {
+		t.Fatalf("observed %v, cached %d; want 2 each", rec.seqs, flows.Len())
+	}
+	var got []uint16
+	for ev := range s.Channel() {
+		got = append(got, ev.DstPort)
+	}
+	if len(got) != 2 || got[0] != 443 || got[1] != 80 {
+		t.Errorf("subscriber got ports %v, want [443 80]", got)
+	}
+}
+
+func TestHub_PurgeRemovesAndResets(t *testing.T) {
+	flows := tap.NewFlowCache(4)
+	for _, port := range []uint16{1, 2, 3, 4, 5} {
+		flows.Add(types.FlowEvent{DstPort: port})
+	}
+	h := tap.New(nil, nil, nil, flows, &fakeRegistry{}, zerolog.Nop())
+	s := h.Subscribe(tap.SubscriberFilter{})
+	defer h.Unsubscribe(s)
+	h.Purge(func(ev *types.FlowEvent) bool { return ev.DstPort%2 == 0 })
+	var got []uint16
+	for _, ev := range h.Recent() {
+		got = append(got, ev.DstPort)
+	}
+	if len(got) != 2 || got[0] != 3 || got[1] != 5 {
+		t.Errorf("after purge: %v, want [3 5]", got)
+	}
+	flows.Add(types.FlowEvent{DstPort: 7})
+	if snap := flows.Snapshot(); len(snap) != 3 || snap[2].DstPort != 7 {
+		t.Errorf("add after purge: %+v", snap)
+	}
+	select {
+	case <-s.Reset():
+	default:
+		t.Error("subscriber not told to reset")
+	}
+}

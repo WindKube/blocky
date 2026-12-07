@@ -351,6 +351,20 @@ func TestDashboard(t *testing.T) {
 		must(t, group("blocky-e2e-new").GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Delete"}).Click())
 		must(t, expectVisible(page.GetByText("blocky-e2e-new deleted")))
 		must(t, expectPW.Locator(group("blocky-e2e-new")).ToHaveCount(0))
+
+		exForm := page.Locator("form[action='/exclusions']")
+		must(t, exForm.GetByLabel("Exclusion match").Fill("10.9.0.1/16"))
+		must(t, exForm.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Add"}).Click())
+		must(t, expectVisible(page.GetByText("did you mean 10.9.0.0/16")))
+		must(t, exForm.GetByLabel("Exclusion match").Fill("10.9.0.0/16"))
+		must(t, exForm.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Add"}).Click())
+		must(t, expectVisible(page.GetByText("10.9.0.0/16 excluded")))
+		ex := page.Locator("#exclusions .rule-group[data-exclusion='10.9.0.0/16']")
+		must(t, expectPW.Locator(ex).ToContainText("dashboard"))
+		must(t, expectPW.Locator(ex.GetByTestId("exclusion-hits")).ToHaveText("0 hidden"))
+		must(t, ex.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Delete exclusion 10.9.0.0/16"}).Click())
+		must(t, expectVisible(page.GetByText("exclusion deleted")))
+		must(t, expectPW.Locator(ex).ToHaveCount(0))
 	})
 
 	t.Run("settings and theme", func(t *testing.T) {

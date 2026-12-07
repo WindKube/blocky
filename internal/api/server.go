@@ -22,6 +22,7 @@ import (
 	"blocky/internal/config"
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/exclude"
 	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
@@ -44,12 +45,14 @@ type Server struct {
 // the source for containers; the hub powers the tap and the dashboard WS; the
 // dns cache backs the DNS view; the flow cache backs flows and WS replay.
 type Deps struct {
-	Rec       *reconciler.Reconciler
-	Hub       *tap.Hub
-	DNS       *dnscache.Cache
-	FlowCache *tap.FlowCache
-	Store     *configsrc.Store
-	Graph     *graph.Graph
+	Rec        *reconciler.Reconciler
+	Hub        *tap.Hub
+	DNS        *dnscache.Cache
+	FlowCache  *tap.FlowCache
+	Store      *configsrc.Store
+	Graph      *graph.Graph
+	Exclusions *configsrc.ExclusionStore
+	Excluded   *exclude.Filter
 }
 
 // Prefix is the versioned REST API root.
@@ -82,7 +85,7 @@ func New(cfg config.Config, log zerolog.Logger, d Deps) (*Server, error) {
 		engine.HandleContext(c)
 	})
 
-	web.New(log, d.Hub, d.Rec, d.DNS, cfg, d.Store, a).Register(engine)
+	web.New(log, d.Hub, d.Rec, d.DNS, cfg, d.Store, a).WithExclusions(d.Exclusions, d.Excluded).Register(engine)
 
 	return &Server{
 		cfg:    cfg,
@@ -142,7 +145,8 @@ func Register(engine *gin.Engine, cfg config.Config, a *auth.Auth, d Deps) huma.
 	registerFlows(g, d.FlowCache)
 	registerGraph(g, d.Graph, d.FlowCache)
 	registerPolicies(g, d.Store, d.Rec)
-	registerStatus(g, cfg, d.Hub, d.DNS, d.Rec)
+	registerExclusions(g, d.Exclusions, d.Excluded)
+	registerStatus(g, cfg, d.Hub, d.DNS, d.Rec, d.Excluded)
 	registerAuth(g, a)
 	return api
 }

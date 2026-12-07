@@ -9,8 +9,10 @@ import (
 	"blocky/internal/auth"
 	"blocky/internal/config"
 	dnscache "blocky/internal/dns"
+	"blocky/internal/exclude"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
+	"blocky/internal/types"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -56,7 +58,7 @@ type settingsOutput struct {
 	}
 }
 
-func registerStatus(api huma.API, cfg config.Config, hub *tap.Hub, cache *dnscache.Cache, rec *reconciler.Reconciler) {
+func registerStatus(api huma.API, cfg config.Config, hub *tap.Hub, cache *dnscache.Cache, rec *reconciler.Reconciler, excluded *exclude.Filter) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-stats",
 		Method:      http.MethodGet,
@@ -104,6 +106,10 @@ func registerStatus(api huma.API, cfg config.Config, hub *tap.Hub, cache *dnscac
 			name := ""
 			if c, ok := rec.LookupByIfindex(e.Ifindex); ok {
 				name = c.Name
+			}
+			ev := types.FlowEvent{ContainerName: name, DstIP: e.IP, Name: e.Name, Verdict: types.VerdictAllow}
+			if excluded != nil && excluded.Hidden(&ev) {
+				continue
 			}
 			out.Body.Entries = append(out.Body.Entries, dnsEntry{name, e.IP, e.Name})
 		}

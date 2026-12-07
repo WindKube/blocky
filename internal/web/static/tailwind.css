@@ -1101,6 +1101,17 @@ button, input, select {
 .pctl__btn.is-block:hover { color: var(--block); background: var(--block-bg); border-color: var(--block-border); }
 .pctl__btn[aria-disabled=true] { opacity: 0.35; cursor: not-allowed; background: var(--bg-elev); color: var(--text-2); border-color: var(--border); }
 .pctl__btn.htmx-request { opacity: 0.5; cursor: progress; }
+.xmenu { position: relative; display: inline-block; }
+.xmenu > summary { list-style: none; }
+.xmenu > summary::-webkit-details-marker { display: none; }
+.xmenu__list {
+  position: absolute; right: 0; z-index: 20;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 6px; margin-top: 4px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-elev);
+  font-size: 11px; white-space: nowrap;
+}
 .toast-region { position: fixed; right: 18px; bottom: 18px; z-index: 50; max-width: 440px; }
 .toast {
   display: flex; align-items: center; gap: 10px;

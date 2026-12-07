@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -16,13 +17,12 @@ import (
 // with OriginAPI.
 type Local struct {
 	origin Origin
-	path   string
-	mu     sync.Mutex
+	file   jsonList[Object]
 }
 
 // NewLocal returns a writable source for origin stored at path.
 func NewLocal(origin Origin, path string) *Local {
-	return &Local{origin: origin, path: path}
+	return &Local{origin: origin, file: jsonList[Object]{path: path}}
 }
 
 // Origin implements Source.
@@ -30,9 +30,11 @@ func (l *Local) Origin() Origin { return l.origin }
 
 // Load implements Source. A missing file is an empty source.
 func (l *Local) Load(context.Context) ([]Object, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.read()
+	objs, err := l.file.load()
+	for i := range objs {
+		objs[i].Origin, objs[i].Ref = l.origin, l.file.path
+	}
+	return objs, err
 }
 
 // Watch implements Source. Only Put/Delete change the file.
@@ -40,83 +42,78 @@ func (l *Local) Watch(context.Context, func()) error { return nil }
 
 // Put implements Writer, inserting or replacing o by name.
 func (l *Local) Put(_ context.Context, o Object) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	objs, err := l.read()
-	if err != nil {
-		return err
-	}
 	o.Origin, o.Ref, o.Error = l.origin, "", ""
-	replaced := false
-	for i := range objs {
-		if objs[i].Name == o.Name {
-			objs[i], replaced = o, true
-		}
-	}
-	if !replaced {
+	return l.file.update(func(objs []Object) []Object {
+		objs = slices.DeleteFunc(objs, func(x Object) bool { return x.Name == o.Name })
 		objs = append(objs, o)
-	}
-	return l.write(objs)
+		slices.SortFunc(objs, func(a, b Object) int { return strings.Compare(a.Name, b.Name) })
+		return objs
+	})
 }
 
 // Delete implements Writer.
 func (l *Local) Delete(_ context.Context, name string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	objs, err := l.read()
+	return l.file.update(func(objs []Object) []Object {
+		return slices.DeleteFunc(objs, func(o Object) bool { return o.Name == name })
+	})
+}
+
+// jsonList is a JSON array in a file only blocky writes, replaced atomically.
+type jsonList[T any] struct {
+	path string
+	mu   sync.Mutex
+}
+
+func (f *jsonList[T]) load() ([]T, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.read()
+}
+
+func (f *jsonList[T]) update(fn func([]T) []T) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	items, err := f.read()
 	if err != nil {
 		return err
 	}
-	out := objs[:0]
-	for _, o := range objs {
-		if o.Name != name {
-			out = append(out, o)
-		}
-	}
-	return l.write(out)
+	return f.write(fn(items))
 }
 
-func (l *Local) read() ([]Object, error) {
-	b, err := os.ReadFile(l.path)
+func (f *jsonList[T]) read() ([]T, error) {
+	b, err := os.ReadFile(f.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", l.path, err)
+		return nil, fmt.Errorf("read %s: %w", f.path, err)
 	}
-	var objs []Object
-	if err := json.Unmarshal(b, &objs); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", l.path, err)
+	var items []T
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", f.path, err)
 	}
-	for i := range objs {
-		objs[i].Origin, objs[i].Ref = l.origin, l.path
-	}
-	return objs, nil
+	return items, nil
 }
 
-func (l *Local) write(objs []Object) error {
-	sort.Slice(objs, func(i, j int) bool { return objs[i].Name < objs[j].Name })
-	for i := range objs {
-		objs[i].Ref = ""
-	}
-	b, err := json.MarshalIndent(objs, "", "  ")
+func (f *jsonList[T]) write(items []T) error {
+	b, err := json.MarshalIndent(items, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o750); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(l.path), filepath.Base(l.path)+".*")
+	tmp, err := os.CreateTemp(filepath.Dir(f.path), filepath.Base(f.path)+".*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", l.path, err)
+		return fmt.Errorf("write %s: %w", f.path, err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(append(b, '\n')); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write %s: %w", l.path, err)
+		return fmt.Errorf("write %s: %w", f.path, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", l.path, err)
+		return fmt.Errorf("write %s: %w", f.path, err)
 	}
-	return os.Rename(tmp.Name(), l.path)
+	return os.Rename(tmp.Name(), f.path)
 }

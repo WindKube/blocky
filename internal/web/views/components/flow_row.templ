@@ -14,8 +14,9 @@ import (
 // uses "the content of the node, not the node itself" for non-outerHTML swap
 // methods. With hx-swap-oob on a bare <tr>, the unwrap dumps the <td>
 // children directly into the target tbody, dropping the <tr> entirely.
-// withPolicy adds the cell holding ctls, the row's allow/block controls.
-templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl) {
+// withPolicy adds the cell holding ctls, the row's allow/block controls, and
+// the exclude menu for excl.
+templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []string) {
 	<tbody hx-swap-oob="afterbegin:#flow-rows">
 		<tr
 			class="anim-in"
@@ -49,6 +50,7 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl) {
 					for _, c := range ctls {
 						@policyCtl(c, false)
 					}
+					@excludeMenu(excl)
 				</div></td>
 			}
 		</tr>

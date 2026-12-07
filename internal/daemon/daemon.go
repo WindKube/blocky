@@ -17,6 +17,7 @@ import (
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/docker"
+	"blocky/internal/exclude"
 	"blocky/internal/graph"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
@@ -83,6 +84,25 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	}
 	do.ProvideValue(i, store)
 
+	// Exclusions: flows left out of everything blocky collects. Global IP
+	// and port rules go to the datapath, the rest are applied by the hub.
+	exSources := []configsrc.ExclusionSource{
+		configsrc.NewLocalExclusions(configsrc.OriginAPI, filepath.Join(cfg.DataDir, "api-exclusions.json")),
+		configsrc.NewLocalExclusions(configsrc.OriginUI, filepath.Join(cfg.DataDir, "ui-exclusions.json")),
+	}
+	if cfg.ConfigFile != "" {
+		exSources = append(exSources, configsrc.NewFileExclusions(cfg.ConfigFile, 2*time.Second))
+	}
+	exclusions, err := configsrc.NewExclusionStore(log, exSources...)
+	if err != nil {
+		return fmt.Errorf("exclusion store: %w", err)
+	}
+	exclusions.LockAPI(cfg.LockAPIObjects)
+	if err := exclusions.Start(ctx); err != nil {
+		return fmt.Errorf("exclusion store: %w", err)
+	}
+	exFilter := exclude.NewFilter(bpfMgr)
+
 	// Reconciler: docker events + config changes → bpf attach/detach; also
 	// forgets DNS cache entries on detach so a reused ifindex doesn't surface
 	// stale mappings.
@@ -100,10 +120,22 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 		Retention:           cfg.GraphRetention,
 	}, rec)
 	hub.SetObserver(g)
+	hub.SetExcluder(exFilter)
 	do.ProvideValue(i, g)
 
+	applyExclusions := func() {
+		if err := exFilter.Update(exclusions.Rules()); err != nil {
+			log.Error().Err(err).Msg("datapath exclusions not applied; filtering them in userspace")
+		}
+		hub.Purge(exFilter.Hidden)
+		g.Purge(exFilter.Hidden)
+	}
+	applyExclusions()
+	exChanged := exclusions.Subscribe()
+
 	// HTTP/WS server.
-	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store, Graph: g})
+	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store, Graph: g,
+		Exclusions: exclusions, Excluded: exFilter})
 	if err != nil {
 		return err
 	}
@@ -118,6 +150,16 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	eg.Go(func() error { return rec.Run(gctx) })
 	eg.Go(func() error { return srv.Run(gctx) })
 	eg.Go(func() error { return g.Run(gctx) })
+	eg.Go(func() error {
+		for {
+			select {
+			case <-gctx.Done():
+				return nil
+			case <-exChanged:
+				applyExclusions()
+			}
+		}
+	})
 
 	err = eg.Wait()
 	switch {
