@@ -441,6 +441,19 @@ func (s *ExclusionStore) reloadLocked(ctx context.Context, src ExclusionSource) 
 		seen[e.ID()] = true
 		out = append(out, e)
 	}
+	ids := map[string]bool{}
+	for _, other := range s.sources {
+		list := s.list(other.Origin())
+		if other.Origin() == src.Origin() {
+			list = out
+		}
+		for _, e := range list {
+			ids[e.ID()] = true
+		}
+	}
+	if len(ids) > exclude.MaxRules {
+		return fmt.Errorf("too many exclusions in all sources together: %d (max %d)", len(ids), exclude.MaxRules)
+	}
 	s.snap.Store(src.Origin(), out)
 	return nil
 }

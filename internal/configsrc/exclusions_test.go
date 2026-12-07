@@ -2,6 +2,10 @@ package configsrc
 
 import (
 	"errors"
+	"fmt"
+	"strings"
+
+	"blocky/internal/exclude"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,5 +124,25 @@ func TestFileExclusionsReload(t *testing.T) {
 	write("containers: []\n")
 	if r := s.Rules(); len(r) != 0 {
 		t.Errorf("no exclusions list: rules = %+v", r)
+	}
+}
+
+// The cap counts every source together, not each one alone.
+func TestExclusionCapAcrossSources(t *testing.T) {
+	var doc strings.Builder
+	doc.WriteString("exclusions:\n")
+	for i := 1; i <= exclude.MaxRules; i++ {
+		fmt.Fprintf(&doc, "  - match: '%d'\n", i)
+	}
+	s, path := newExclusionStore(t, "containers: []\n")
+	if _, err := s.Create(t.Context(), OriginUI, Exclusion{Match: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(doc.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.refresh(t.Context(), s.sources[0])
+	if n := len(s.Rules()); n != 1 {
+		t.Errorf("rules = %d, want the file rejected and 1 left", n)
 	}
 }

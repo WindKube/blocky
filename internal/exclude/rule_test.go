@@ -1,6 +1,8 @@
 package exclude
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -95,11 +97,15 @@ func TestID(t *testing.T) {
 type fakeKernel struct {
 	rules []bpf.Exclusion
 	hits  []uint64
+	fail  bool
 }
 
 func (k *fakeKernel) SetExclusions(r []bpf.Exclusion) ([]uint64, error) {
 	prev := k.hits
 	k.rules, k.hits = r, make([]uint64, len(r))
+	if k.fail && len(r) > 0 {
+		return prev, errors.New("map full")
+	}
 	return prev, nil
 }
 
@@ -144,5 +150,37 @@ func TestFilter(t *testing.T) {
 	}
 	if f.Hidden(&types.FlowEvent{Name: "a.noise.test", Verdict: types.VerdictAllow}) {
 		t.Error("removed rule still hides")
+	}
+}
+
+// A failed datapath write leaves no kernel rules behind: userspace filters
+// everything, and no hits land on the wrong rule.
+func TestFilterKernelFailure(t *testing.T) {
+	k := &fakeKernel{}
+	f := NewFilter(k)
+	old, next := rule(t, "10.0.0.0/8"), rule(t, "53/udp")
+	if err := f.Update([]Rule{old}); err != nil {
+		t.Fatal(err)
+	}
+	k.hits[0], k.fail = 3, true
+	if err := f.Update([]Rule{next}); err == nil {
+		t.Fatal("no error")
+	}
+	if len(k.rules) != 0 {
+		t.Errorf("kernel rules after a failure = %+v, want none", k.rules)
+	}
+	if h := f.Hits(); h[old.ID()] != 3 || h[next.ID()] != 0 {
+		t.Errorf("hits = %v", h)
+	}
+	if !f.Excluded(&types.FlowEvent{DstPort: 53, Protocol: "udp", Verdict: types.VerdictAllow}) {
+		t.Error("userspace does not filter after a kernel failure")
+	}
+	var many []Rule
+	for i := range bpf.MaxExclusions + 1 {
+		many = append(many, rule(t, fmt.Sprintf("%d", i+1)))
+	}
+	k.fail = false
+	if err := f.Update(many); err == nil || len(k.rules) != 0 {
+		t.Errorf("over the datapath cap: %v, %d kernel rules", err, len(k.rules))
 	}
 }

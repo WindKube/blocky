@@ -2,6 +2,7 @@ package bpf
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -35,12 +36,12 @@ type exclusionTable struct {
 // SetExclusions replaces the datapath exclusions; rule i counts into slot i.
 // It returns the hits counted under the previous rules and resets them.
 func (m *Manager) SetExclusions(rules []Exclusion) ([]uint64, error) {
-	if len(rules) > MaxExclusions {
-		return nil, fmt.Errorf("too many exclusions: %d (max %d)", len(rules), MaxExclusions)
-	}
 	t := &m.excl
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if len(rules) > MaxExclusions {
+		return nil, fmt.Errorf("too many exclusions: %d (max %d)", len(rules), MaxExclusions)
+	}
 	prev, err := m.exclusionHitsLocked()
 	if err != nil {
 		return nil, err
@@ -56,6 +57,9 @@ func (m *Manager) SetExclusions(rules []Exclusion) ([]uint64, error) {
 	}
 	t.slots = len(rules)
 
+	if t.cidrs == nil {
+		t.cidrs = map[blockyBPFExclCidrKeyT]bool{}
+	}
 	cidrs := map[blockyBPFExclCidrKeyT]bool{}
 	ports := map[uint32]blockyBPFExclPortT{}
 	for i, r := range rules {
@@ -69,7 +73,7 @@ func (m *Manager) SetExclusions(rules []Exclusion) ([]uint64, error) {
 			if cidrs[k] {
 				continue
 			}
-			cidrs[k] = true
+			cidrs[k], t.cidrs[k] = true, true
 			if err := m.objs.ExclCidrs.Update(k, v, ebpf.UpdateAny); err != nil {
 				return prev, fmt.Errorf("write exclusion %s: %w", r.Prefix, err)
 			}
@@ -88,10 +92,12 @@ func (m *Manager) SetExclusions(rules []Exclusion) ([]uint64, error) {
 	}
 	for k := range t.cidrs {
 		if !cidrs[k] {
-			_ = m.objs.ExclCidrs.Delete(k)
+			if err := m.objs.ExclCidrs.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				return prev, fmt.Errorf("delete exclusion: %w", err)
+			}
+			delete(t.cidrs, k)
 		}
 	}
-	t.cidrs = cidrs
 
 	var keys []uint32
 	var vals []blockyBPFExclPortT
@@ -107,6 +113,10 @@ func (m *Manager) SetExclusions(rules []Exclusion) ([]uint64, error) {
 	}
 	if len(keys) > 0 {
 		if _, err := m.objs.ExclPorts.BatchUpdate(keys, vals, nil); err != nil {
+			// Unknown state: make the next call rewrite every key touched.
+			for _, k := range keys {
+				t.ports[k] = blockyBPFExclPortT{Tcp: 0xffff, Udp: 0xffff}
+			}
 			return prev, fmt.Errorf("write port exclusions: %w", err)
 		}
 	}

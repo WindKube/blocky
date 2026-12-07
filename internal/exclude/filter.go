@@ -1,6 +1,7 @@
 package exclude
 
 import (
+	"fmt"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -68,14 +69,30 @@ func (f *Filter) Update(rules []Rule) error {
 		kr = append(kr, bpf.Exclusion{Prefix: r.Prefix, PortLo: r.PortLo, PortHi: r.PortHi, Proto: r.Proto, HideBlocked: r.HideBlocked})
 		slots = append(slots, r.ID())
 	}
-	prev, err := f.kernel.SetExclusions(kr)
+	var err error
+	if len(kr) > bpf.MaxExclusions {
+		err = fmt.Errorf("%d datapath exclusions (max %d)", len(kr), bpf.MaxExclusions)
+		kr, slots = nil, nil
+	}
+	prev, kerr := f.kernel.SetExclusions(kr)
+	f.credit(prev)
+	f.slots = slots
+	if kerr != nil {
+		err = kerr
+		// Leave nothing stale in the datapath: userspace filters it all.
+		prev, _ = f.kernel.SetExclusions(nil)
+		f.credit(prev)
+		f.slots = nil
+	}
+	return err
+}
+
+func (f *Filter) credit(prev []uint64) {
 	for i, n := range prev {
 		if i < len(f.slots) {
 			f.base[f.slots[i]] += n
 		}
 	}
-	f.slots = slots
-	return err
 }
 
 // Excluded reports whether ev is hidden, counting it for the rule that hides it.
