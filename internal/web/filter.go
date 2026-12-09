@@ -27,23 +27,24 @@ type Filter struct {
 	DstPorts   []uint16
 	Name       string // substring on event Name (case-insensitive)
 	Reasons    []types.Reason
+	Directions []types.Direction
 	ExcludeDNS bool
 }
 
 // DefaultFilterFor returns the initial filter for a view.
 //
-//   - "dns"       — scope to UDP/53 only.
-//   - "dashboard" — exclude UDP/53 so the overview KPIs and chart don't
-//     drown in DNS-query noise; the dedicated DNS KPI is still rendered
-//     server-side from a separate counter.
+//   - "dns"       — scope to UDP/53 queries the containers sent.
+//   - "dashboard" — egress without UDP/53 so the overview KPIs and chart
+//     don't drown in DNS-query noise; the dedicated DNS KPI is still
+//     rendered server-side from a separate counter.
 //   - everything else (including "traffic") — no filter; the user has the
 //     Filters rail for explicit control.
 func DefaultFilterFor(view string) Filter {
 	switch view {
 	case "dns":
-		return Filter{Protocols: []string{"udp"}, DstPorts: []uint16{53}}
+		return Filter{Protocols: []string{"udp"}, DstPorts: []uint16{53}, Directions: []types.Direction{types.DirEgress}}
 	case "dashboard":
-		return Filter{ExcludeDNS: true}
+		return Filter{ExcludeDNS: true, Directions: []types.Direction{types.DirEgress}}
 	}
 	return Filter{}
 }
@@ -71,6 +72,9 @@ func (f *Filter) Matches(ev *types.FlowEvent) bool {
 	if len(f.Reasons) > 0 && !slices.Contains(f.Reasons, ev.Reason) {
 		return false
 	}
+	if len(f.Directions) > 0 && !slices.Contains(f.Directions, direction(ev)) {
+		return false
+	}
 	return true
 }
 
@@ -93,7 +97,17 @@ func ParseFilterMessage(raw []byte) (Filter, error) {
 		Name:      stringOf(msg["name"]),
 		Reasons:   reasonsOf(msg["reason"]),
 	}
+	for _, d := range stringsOf(msg["direction"]) {
+		f.Directions = append(f.Directions, types.Direction(strings.ToLower(d)))
+	}
 	return f, nil
+}
+
+func direction(ev *types.FlowEvent) types.Direction {
+	if ev.Ingress() {
+		return types.DirIngress
+	}
+	return types.DirEgress
 }
 
 func stringOf(v any) string {

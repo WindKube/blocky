@@ -93,6 +93,26 @@ func StartClient(t *testing.T, p Peers, name string, labels map[string]string) *
 	return &Client{Name: name, peers: p, c: c}
 }
 
+// Server is a container serving plain HTTP on its exposed port 8080.
+type Server struct {
+	Name string
+	IP   string
+}
+
+// StartServer starts Caddy as name, with 8080/tcp exposed (blocky's
+// Policy.Inbound) and serving "ok" there.
+func StartServer(t *testing.T, name string) Server {
+	t.Helper()
+	c := start(t, testcontainers.ContainerRequest{
+		Image:        "caddy:2.10-alpine",
+		Name:         name,
+		ExposedPorts: []string{"8080/tcp"},
+		Files:        []testcontainers.ContainerFile{{Reader: strings.NewReader(caddyfile), ContainerFilePath: "/etc/caddy/Caddyfile", FileMode: 0o644}},
+		WaitingFor:   wait.ForLog("serving initial configuration"),
+	})
+	return Server{Name: name, IP: ip(t, c)}
+}
+
 // StartNetworkClient starts a client with Docker network mode network
 // (host or none) instead of the bridge: blocky can't attach to it.
 func StartNetworkClient(t *testing.T, name, network string) *Client {

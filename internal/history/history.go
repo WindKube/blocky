@@ -38,7 +38,7 @@ const (
 	KindOther  = "other"
 )
 
-// Directions. Only egress is captured so far.
+// Directions, as stored: string(types.DirEgress) and string(types.DirIngress).
 const (
 	Egress  = "egress"
 	Ingress = "ingress"
@@ -273,14 +273,16 @@ func (s *Store) Observe(ev types.FlowEvent) {
 	default:
 		k.host = ev.DstIP
 	}
-	if known && ev.SrcPort != 0 && exposes(c.Policy.Inbound, ev.SrcPort, ev.Protocol) {
+	if ev.Ingress() {
+		k.dir = Ingress
+	} else if known && ev.SrcPort != 0 && exposes(c.Policy.Inbound, ev.SrcPort, ev.Protocol) {
 		k.port, k.reply = ev.SrcPort, true
 	}
 	verdict := Allowed
 	switch {
 	case ev.Verdict == types.VerdictDrop:
 		verdict = Blocked
-	case known && c.Policy.Observe:
+	case ev.Ingress(), known && c.Policy.Observe:
 		verdict = Observed
 	}
 	ts := ev.Timestamp

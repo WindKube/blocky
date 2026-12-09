@@ -174,7 +174,12 @@ func (g *Graph) portOf(ev *types.FlowEvent) portKey {
 }
 
 // Observe adds one flow event. Called by the tap hub for every event.
+// Ingress is left out: edges are egress, and a container-to-container
+// connection is already the sender's edge.
 func (g *Graph) Observe(ev types.FlowEvent) {
+	if ev.Ingress() {
+		return
+	}
 	src, sn := srcOf(&ev)
 	dst, dn := g.dstOf(&ev)
 	pk := g.portOf(&ev)

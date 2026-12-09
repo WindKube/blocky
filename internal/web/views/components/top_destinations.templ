@@ -5,10 +5,12 @@ import (
 	"net/url"
 
 	"blocky/internal/tap"
+	"blocky/internal/types"
 )
 
 // TopDestinations renders the numbered list of most-frequent SNI/DNS names
-// observed over the aggregation window, each with a stacked allow/block bar.
+// (and, for ingress, peer addresses) observed over the aggregation window,
+// each with a stacked allow/block bar.
 templ TopDestinations(rows []tap.DestStat) {
 	if len(rows) == 0 {
 		<div class="empty">No traffic observed yet.</div>
@@ -48,7 +50,8 @@ templ topDestInner(i int, r tap.DestStat, allowPct, blockPct, barW float64) {
 			{ fmt.Sprintf("%02d", i+1) }
 		</span>
 		<span class="domain__favicon">{ FirstUpper(r.Name) }</span>
-		<a class="mono top-dest__name" href={ templ.SafeURL("/destinations?" + url.Values{"host": {r.Name}}.Encode()) } title={ "History of " + r.Name + " across containers" } style="font-size:12px; color:var(--text); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{ r.Name }</a>
+		<a class="mono top-dest__name" href={ topDestHref(r) } title={ topDestTitle(r) } style="font-size:12px; color:var(--text); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{ r.Name }</a>
+		@DirectionBadge(r.Direction == types.DirIngress)
 		<span class="mono" style="font-size:12px; color:var(--text); font-variant-numeric:tabular-nums;">{ FormatNumber(r.Count) }</span>
 		if r.Block > 0 {
 			<span class="badge is-block">blocked</span>
@@ -62,6 +65,21 @@ templ topDestInner(i int, r tap.DestStat, allowPct, blockPct, barW float64) {
 			<div class="seg" style={ fmt.Sprintf("width:%.1f%%; background:var(--block);", blockPct) }></div>
 		}
 	</div>
+}
+
+func topDestHref(r tap.DestStat) templ.SafeURL {
+	q := url.Values{"host": {r.Name}}
+	if r.Direction == types.DirIngress {
+		q.Set("direction", string(types.DirIngress))
+	}
+	return templ.SafeURL("/destinations?" + q.Encode())
+}
+
+func topDestTitle(r tap.DestStat) string {
+	if r.Direction == types.DirIngress {
+		return "History of peer " + r.Name + " across containers"
+	}
+	return "History of " + r.Name + " across containers"
 }
 
 func maxFloat(a, b float64) float64 {

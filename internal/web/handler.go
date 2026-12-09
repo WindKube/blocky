@@ -388,7 +388,7 @@ func safeNext(next string) string {
 // KPIs / donut / containers list / top destinations.
 func (h *Handler) Overview(c *gin.Context) {
 	rng := rangeOf(c)
-	agg := h.hub.Aggregate(tap.AggregateOptions{Window: rangeWindow(rng), ExcludeDNS: true})
+	agg := h.hub.Aggregate(tap.AggregateOptions{Window: rangeWindow(rng), ExcludeDNS: true, Direction: directionOf(c)})
 	containers := h.containerRows(agg)
 	render(c, views.OverviewFragment(views.DashboardData{
 		Agg:        agg,
@@ -452,6 +452,15 @@ func rangeOf(c *gin.Context) string {
 		return "1h"
 	}
 	return r
+}
+
+// directionOf reads ?direction=, empty unless egress or ingress.
+func directionOf(c *gin.Context) types.Direction {
+	switch d := types.Direction(c.Query("direction")); d {
+	case types.DirEgress, types.DirIngress:
+		return d
+	}
+	return ""
 }
 
 var rangeWindows = map[string]time.Duration{

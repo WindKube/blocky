@@ -96,8 +96,8 @@ templ ContainerDetail(d ContainerDetailData) {
 			@historyChart(d.History, "Traffic of "+d.Name)
 			<div class="card">
 				<div class="card__head">
-					<div class="card__title"><span>Destinations</span></div>
-					<span class="card__sub">domains and IPs it reached or tried to reach</span>
+					<div class="card__title"><span>Destinations and peers</span></div>
+					<span class="card__sub">domains and IPs it reached or tried to reach, and peers that connected to it</span>
 					<div class="spacer"></div>
 					@historyFilters(d.History, "Filter destinations")
 				</div>
@@ -108,7 +108,7 @@ templ ContainerDetail(d ContainerDetailData) {
 					hx-swap="innerHTML"
 					style="overflow-x:auto;"
 				>
-					@DestTable(d.Name, d.Rows)
+					@DestTable(d.History.Direction, d.Rows)
 				</div>
 			</div>
 		</div>
@@ -147,7 +147,7 @@ templ HistoryTotals(c history.Counts) {
 			<div class="kpi__value" data-total="blocked">{ formatCount(c.Blocked) }</div>
 		</div>
 		<div class="kpi hist__kpi--observed">
-			<div class="kpi__label" title="Flows of observe-mode containers: never blocked">Observed</div>
+			<div class="kpi__label" title="Flows that are never blocked: ingress, and egress of observe-mode containers">Observed</div>
 			<div class="kpi__value" data-total="observed">{ formatCount(c.Observed) }</div>
 		</div>
 	</div>
@@ -201,12 +201,13 @@ templ historyFilters(h History, label string) {
 	</form>
 }
 
-// DestTable lists a container's destinations.
-templ DestTable(container string, rows []DestRow) {
+// DestTable lists a container's destinations and peers; dir is the
+// direction filter.
+templ DestTable(dir string, rows []DestRow) {
 	<table class="table hist__table">
 		<thead>
 			<tr>
-				<th>Destination</th>
+				<th>{ peerHeader(dir) }</th>
 				<th>Port</th>
 				<th>Direction</th>
 				<th>Verdict</th>
@@ -226,8 +227,10 @@ templ DestTable(container string, rows []DestRow) {
 						<div class="domain">
 							<span class="domain__favicon">{ components.FirstUpper(r.Host) }</span>
 							<div class="hist__dest">
-								if r.Kind == history.KindDomain || r.Kind == history.KindIP {
-									<a class="domain__name" href={ templ.SafeURL("/destinations?" + url.Values{"host": {r.Host}}.Encode()) } title="Every container reaching this destination">{ r.Host }</a>
+								if r.Direction == history.Ingress {
+									<a class="domain__name" href={ hostLink(r.Host, r.Direction) } title="Every container this peer connected to">{ r.Host }</a>
+								} else if r.Kind == history.KindDomain || r.Kind == history.KindIP {
+									<a class="domain__name" href={ hostLink(r.Host, "") } title="Every container reaching this destination">{ r.Host }</a>
 								} else {
 									<span class="domain__name">{ r.Host }</span>
 								}
@@ -248,6 +251,8 @@ templ DestTable(container string, rows []DestRow) {
 					<td class="mono">
 						if r.Rule != "" {
 							<span class="hist__rule">{ r.Rule }</span>
+						} else if r.Direction == history.Ingress {
+							<span class="faint" title="Ingress is recorded, never blocked">not enforced</span>
 						} else {
 							<span class="faint">—</span>
 						}
@@ -265,11 +270,7 @@ templ DestTable(container string, rows []DestRow) {
 
 // DirectionBadge labels a row egress or ingress.
 templ DirectionBadge(dir string) {
-	if dir == history.Ingress {
-		<span class="badge is-muted hist__dir" title="Connection into the container">↓ ingress</span>
-	} else {
-		<span class="badge is-muted hist__dir" title="Connection from the container">↑ egress</span>
-	}
+	@components.DirectionBadge(dir == history.Ingress)
 }
 
 // VerdictClass shows a history verdict class with the kernel reason.

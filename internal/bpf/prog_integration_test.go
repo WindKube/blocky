@@ -55,7 +55,7 @@ type step struct {
 	prog   progKind
 	pkt    []byte
 	want   uint32
-	event  *wantEvent    // flow event from blocky_egress; nil: none
+	event  *wantEvent    // flow event; nil: none
 	dns    []DNSResolved // dns_resolved events from blocky_response
 	policy *types.Policy // rewrite the policy (new gen) before this step
 }
@@ -67,6 +67,9 @@ func allow(r types.Reason, name ...string) *wantEvent {
 	}
 	return e
 }
+
+// ingress is the event blocky_response emits for a new inbound flow.
+func ingress() *wantEvent { return allow(types.ReasonIngress) }
 
 func drop(r types.Reason, name ...string) *wantEvent {
 	e := &wantEvent{verdict: types.VerdictDrop, reason: r}
@@ -301,6 +304,11 @@ func checkEvent(t *testing.T, m *Manager, want *wantEvent) {
 		if ev.Ifindex != testIfindex {
 			t.Errorf("event ifindex = %d, want %d", ev.Ifindex, testIfindex)
 		}
+		if in := want.reason == types.ReasonIngress; ev.Ingress() != in {
+			t.Errorf("event direction = %q", ev.Direction)
+		} else if in && (ev.SrcIP != ctrIP.String() || ev.DstIP == ctrIP.String()) {
+			t.Errorf("ingress event %s:%d -> %s:%d, want the container as source", ev.SrcIP, ev.SrcPort, ev.DstIP, ev.DstPort)
+		}
 	case <-time.After(2 * time.Second):
 		t.Errorf("no event, want %s/%s %q", want.verdict, want.reason, want.name)
 	}
@@ -506,6 +514,7 @@ func TestProgRun(t *testing.T) {
 				{name: "short tcp header", pkt: shortTCP(t), want: actShot, event: drop(types.ReasonQuarantined)},
 				{name: "ipv6", pkt: tcp6(t, 80), want: actShot, event: drop(types.ReasonQuarantined)},
 				{name: "arp", pkt: arp(t), want: actOK},
+				{name: "ingress is still recorded", prog: response, pkt: tcp4(t, peerIP, ctrIP, 46002, 80, syn, nil), want: actOK, event: ingress()},
 			},
 		},
 		{
@@ -525,6 +534,7 @@ func TestProgRun(t *testing.T) {
 				{name: "tls sni is reported", pkt: tcp4(t, ctrIP, peerIP, 47002, 443, ack, hello("any.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "any.test")},
 				{name: "not tls on 443", pkt: tcp4(t, ctrIP, peerIP, 47003, 443, ack, []byte("hello")), want: actOK, event: allow(types.ReasonPortAllowed)},
 				{name: "ipv6 passes", pkt: tcp6(t, 443), want: actOK},
+				{name: "ingress", prog: response, pkt: udp4(t, peerIP, ctrIP, 47004, 9999, []byte{0}), want: actOK, event: ingress()},
 			},
 		},
 		{
@@ -539,17 +549,19 @@ func TestProgRun(t *testing.T) {
 			name:   "inbound flows to exposed ports",
 			policy: inbound,
 			steps: []step{
-				{name: "inbound syn to 8080", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50000, 8080, syn, nil), want: actOK},
+				{name: "inbound syn to 8080", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50000, 8080, syn, nil), want: actOK, event: ingress()},
+				{name: "syn retransmit is not a new flow", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50000, 8080, syn, nil), want: actOK},
 				{name: "reply passes via ct", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, synAck, nil), want: actOK},
 				{name: "reply data", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, ack, []byte("HTTP/1.1 200 OK")), want: actOK},
 				{name: "own syn on that tuple is judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 50000, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
-				{name: "inbound syn to 9090", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50001, 9090, syn, nil), want: actOK},
+				{name: "inbound syn to 9090", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50001, 9090, syn, nil), want: actOK, event: ingress()},
 				{name: "unexposed port reply", pkt: tcp4(t, ctrIP, peerIP, 9090, 50001, synAck, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
 				{name: "inbound ack does not plant", prog: response, pkt: tcp4(t, peerIP, ctrIP, 50002, 8080, ack, nil), want: actOK},
 				{name: "so its reply is judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 50002, ack, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
-				{name: "inbound udp to 5353", prog: response, pkt: udp4(t, peerIP, ctrIP, 50003, 5353, []byte{0}), want: actOK},
+				{name: "inbound udp to 5353", prog: response, pkt: udp4(t, peerIP, ctrIP, 50003, 5353, []byte{0}), want: actOK, event: ingress()},
+				{name: "next udp packet is known", prog: response, pkt: udp4(t, peerIP, ctrIP, 50003, 5353, []byte{1}), want: actOK},
 				{name: "udp reply", pkt: udp4(t, ctrIP, peerIP, 5353, 50003, []byte{0}), want: actOK},
-				{name: "inbound udp to 5354", prog: response, pkt: udp4(t, peerIP, ctrIP, 50004, 5354, []byte{0}), want: actOK},
+				{name: "inbound udp to 5354", prog: response, pkt: udp4(t, peerIP, ctrIP, 50004, 5354, []byte{0}), want: actOK, event: ingress()},
 				{name: "unexposed udp reply", pkt: udp4(t, ctrIP, peerIP, 5354, 50004, []byte{0}), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
 			},
 		},
@@ -558,7 +570,7 @@ func TestProgRun(t *testing.T) {
 			policy: inbound,
 			steps: []step{
 				{name: "own syn to 443", pkt: tcp4(t, ctrIP, peerIP, 8080, 443, syn, nil), want: actOK},
-				{name: "simultaneous-open syn back", prog: response, pkt: tcp4(t, peerIP, ctrIP, 443, 8080, syn, nil), want: actOK},
+				{name: "simultaneous-open syn back is no ingress", prog: response, pkt: tcp4(t, peerIP, ctrIP, 443, 8080, syn, nil), want: actOK},
 				{name: "blocked hello still judged", pkt: tcp4(t, ctrIP, peerIP, 8080, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "blocked.test")},
 			},
 		},
@@ -582,7 +594,7 @@ func TestProgRun(t *testing.T) {
 				{PortLo: 22, PortHi: 23, Proto: "tcp"},
 				{PortLo: 3000, PortHi: 3001, HideBlocked: true},
 			},
-			hits: []uint64{2, 0, 2},
+			hits: []uint64{3, 0, 3},
 			steps: []step{
 				{name: "excluded range, allowed silently", pkt: tcp4(t, ctrIP, cidrIP, 53000, 5432, syn, nil), want: actOK},
 				{name: "excluded range, ct", pkt: tcp4(t, ctrIP, cidrIP, 53000, 5432, ack, []byte("x")), want: actOK},
@@ -593,6 +605,9 @@ func TestProgRun(t *testing.T) {
 				{name: "hide-blocked range, udp", pkt: udp4(t, ctrIP, peerIP, 53005, 3001, []byte{0}), want: actShot},
 				{name: "next to the range", pkt: tcp4(t, ctrIP, peerIP, 53006, 3002, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
 				{name: "allowed sni elsewhere", pkt: tcp4(t, ctrIP, peerIP, 53007, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "ingress from an excluded range", prog: response, pkt: tcp4(t, cidrIP, ctrIP, 53008, 8080, syn, nil), want: actOK},
+				{name: "ingress to an excluded port", prog: response, pkt: udp4(t, peerIP, ctrIP, 53009, 3000, []byte{0}), want: actOK},
+				{name: "ingress elsewhere", prog: response, pkt: tcp4(t, peerIP, ctrIP, 53010, 8080, syn, nil), want: actOK, event: ingress()},
 			},
 		},
 		{
@@ -628,9 +643,7 @@ func TestProgRun(t *testing.T) {
 					t.Errorf("%s: verdict = %d, want %d", s.name, got, s.want)
 				}
 				t.Run(s.name, func(t *testing.T) {
-					if s.prog == egress {
-						checkEvent(t, m, s.event)
-					}
+					checkEvent(t, m, s.event)
 					checkResolved(t, m, s.dns)
 				})
 			}

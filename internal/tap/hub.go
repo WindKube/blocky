@@ -242,7 +242,7 @@ func (h *Hub) decorate(ev *types.FlowEvent) {
 	// IP→domain enrichment: if the kernel didn't put a name in this event
 	// (e.g. PORT_ALLOWED on a plain TCP/443 flow), see whether the container
 	// previously resolved this destination via DNS.
-	if ev.Name == "" && h.cache != nil {
+	if ev.Name == "" && h.cache != nil && !ev.Ingress() {
 		if name, ok := h.cache.Lookup(ev.Ifindex, ev.DstIP); ok {
 			ev.Name = name
 		}

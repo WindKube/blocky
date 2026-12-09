@@ -50,7 +50,7 @@ Typical use cases:
 - **Live dashboard and WebSocket tap** of every new outbound flow, per container.
 - **DNS-aware events** — SNI and DNS QNAME share a single event stream.
 - **Connection map** — per container, the domains, IPs, resolvers and other containers it reached, on which ports, allowed or dropped.
-- **Traffic history** — kept on disk for 7 days: each container's page charts its allowed, blocked and observed flows and lists every domain and IP it reached, with first/last seen and the rule that matched; the Destinations view shows the same across containers, down to one domain's ports, addresses and containers.
+- **Traffic history** — kept on disk for 7 days: each container's page charts its allowed, blocked and observed flows and lists every domain and IP it reached (and every peer that connected to it, recorded but never blocked), with first/last seen and the rule that matched; the Destinations view shows the same across containers, down to one domain's ports, addresses and containers.
 
 ## How it works
 
@@ -68,6 +68,9 @@ see [Scope](#scope)):
    inspection.
 4. Verdicts are emitted to userspace via a BPF ring buffer and surfaced over
    the HTTP and WebSocket API, and on the bundled dashboard.
+5. A second program on the other direction of the same veth lets replies to
+   exposed ports through, reports new inbound connections (observe-only) and
+   reads DNS answers for the IP-to-name cache.
 
 ## Requirements
 
@@ -296,6 +299,15 @@ spoof any source address), so treat an exposed UDP port as a way out to
 whoever can send to it. At most 64 exposed ports (port ranges count each port)
 can be filtered this way; a container with more is quarantined.
 
+Connections into a container are recorded, never blocked: each new inbound
+TCP connection (SYN) or UDP flow on any port is reported as an `ingress` flow
+from the peer's address to the container's port, on live traffic (Direction
+column and filter), in Top destinations and in the traffic history. Ingress
+is reported for every attached container, enforced, observed or quarantined.
+A UDP flow to a port that isn't exposed is reported per packet until the
+container answers. Exclusions apply to the peer's address and the
+container's port, so `10.0.0.0/8` also hides connections from that range.
+
 Stopping, restarting or crashing the daemon does not lift any policy: the
 programs, the policy maps and the connection-tracking map are pinned under
 `BLOCKY_BPF_PIN_DIR` and stay attached; flows are just not reported while it is
@@ -350,9 +362,10 @@ Live traffic and the map only hold recent flows in memory. The traffic
 history keeps each container's past traffic in `$BLOCKY_DATA_DIR/history.db`
 (SQLite), across restarts: flows per minute for the last two hours and per
 hour for `BLOCKY_HISTORY_RETENTION` (default 7 days), split into allowed,
-blocked and observed (flows of an observe-mode container), and one row per
-destination (domain or IP, port, protocol, direction) with first and last
-seen. It stores counts, not single flows, so its size depends on how many
+blocked and observed (flows of an observe-mode container, and ingress), and
+one row per destination (domain or IP, port, protocol, direction) with first
+and last seen. For ingress the destination is the peer's address and the
+port the container's own: the page calls it a peer. It stores counts, not single flows, so its size depends on how many
 destinations containers reach, not on how much traffic they send; a
 container's destinations beyond `BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER` are
 counted as one "other destinations" row. Excluded traffic is never recorded,

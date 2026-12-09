@@ -21,12 +21,14 @@ type KpiTotals struct {
 	DNSSpark   []float64
 }
 
-// DestStat is one row in the Top destinations panel.
+// DestStat is one row in the Top destinations panel. For ingress Name is
+// the peer's address.
 type DestStat struct {
-	Name  string
-	Count int
-	Allow int
-	Block int
+	Name      string
+	Direction types.Direction
+	Count     int
+	Allow     int
+	Block     int
 }
 
 // ContainerStat aggregates flow events by container.
@@ -55,10 +57,15 @@ type Aggregate struct {
 // dedicated DNS counters (Totals.DNS, Totals.DNSSpark, RecentDNS) are
 // unaffected — the dashboard's "DNS Queries" KPI still sees them even when
 // ExcludeDNS is set, while the other tiles surface only non-DNS traffic.
+//
+// Ingress flows count only toward TopDest (peers, by address), and only
+// when Direction is empty or ingress: the other counters are about egress
+// enforcement, which ingress never goes through.
 type AggregateOptions struct {
 	Window     time.Duration
 	TopN       int
 	ExcludeDNS bool
+	Direction  types.Direction
 }
 
 // Aggregate walks the FlowCache and returns counts, top destinations, and
@@ -91,7 +98,11 @@ func (h *Hub) Aggregate(opts AggregateOptions) Aggregate {
 		bucketSize = time.Second
 	}
 
-	destByName := map[string]*DestStat{}
+	type destKey struct {
+		dir  types.Direction
+		name string
+	}
+	destByName := map[destKey]*DestStat{}
 	perContainerSpark := map[string][]float64{}
 	recentDNS := make([]types.FlowEvent, 0, 32)
 
@@ -104,6 +115,20 @@ func (h *Hub) Aggregate(opts AggregateOptions) Aggregate {
 			idx = 0
 		} else if idx >= SparkBuckets {
 			idx = SparkBuckets - 1
+		}
+
+		if ev.Ingress() {
+			if opts.Direction == "" || opts.Direction == types.DirIngress {
+				k := destKey{types.DirIngress, ev.DstIP}
+				d := destByName[k]
+				if d == nil {
+					d = &DestStat{Name: ev.DstIP, Direction: types.DirIngress}
+					destByName[k] = d
+				}
+				d.Count++
+				d.Allow++
+			}
+			continue
 		}
 
 		isDNS := ev.Protocol == "udp" && ev.DstPort == 53
@@ -136,11 +161,12 @@ func (h *Hub) Aggregate(opts AggregateOptions) Aggregate {
 			a.Totals.BlockSpark[idx]++
 		}
 
-		if ev.Name != "" {
-			d := destByName[ev.Name]
+		if ev.Name != "" && opts.Direction != types.DirIngress {
+			k := destKey{types.DirEgress, ev.Name}
+			d := destByName[k]
 			if d == nil {
-				d = &DestStat{Name: ev.Name}
-				destByName[ev.Name] = d
+				d = &DestStat{Name: ev.Name, Direction: types.DirEgress}
+				destByName[k] = d
 			}
 			d.Count++
 			if ev.Verdict == types.VerdictAllow {
@@ -182,7 +208,10 @@ func (h *Hub) Aggregate(opts AggregateOptions) Aggregate {
 		if dests[i].Count != dests[j].Count {
 			return dests[i].Count > dests[j].Count
 		}
-		return dests[i].Name < dests[j].Name
+		if dests[i].Name != dests[j].Name {
+			return dests[i].Name < dests[j].Name
+		}
+		return dests[i].Direction < dests[j].Direction
 	})
 	if len(dests) > opts.TopN {
 		dests = dests[:opts.TopN]

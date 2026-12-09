@@ -77,6 +77,7 @@
 #define REASON_SNI_DENIED         14
 #define REASON_PORT_DENIED        15
 #define REASON_CIDR_DENIED        16
+#define REASON_INGRESS            17
 
 /* Deny rules live in the same maps as allow rules, keyed by gen | GEN_DENY.
  * Gens come from a counter that never gets near bit 31. */
@@ -1143,8 +1144,16 @@ int blocky_egress(struct __sk_buff *skb)
 
 /* blocky_response runs on the inverse TCX direction of the same veth — packets
  * heading TO the container. It records inbound flows in ct so their replies
- * pass, and extracts A-record {ip ↦ qname} pairs from UDP/53 responses for
- * the userspace IP→domain cache. It never drops or rewrites; always TC_ACT_OK. */
+ * pass, emits an ingress event (REASON_INGRESS) for each new inbound flow, and
+ * extracts A-record {ip ↦ qname} pairs from UDP/53 responses for the userspace
+ * IP→domain cache. It never drops or rewrites; always TC_ACT_OK.
+ *
+ * Ingress events are written from the container's side: sip/sport are the
+ * container's address and the peer's port, dip is the peer, dport the
+ * container's port, so excluded() and userspace judge the peer and the
+ * service port. A new UDP flow is one with no ct entry for its reverse; to a
+ * port that is not exposed nothing is planted, so each packet is reported
+ * until the container answers. */
 SEC("tc")
 int blocky_response(struct __sk_buff *skb)
 {
@@ -1178,20 +1187,26 @@ int blocky_response(struct __sk_buff *skb)
     if (ip->protocol == IPPROTO_TCP) {
         if (l4 + sizeof(struct tcphdr) > data_end) return TC_ACT_OK;
         struct tcphdr *tcp = l4;
-        struct inbound_key_t ik = {
-            .gen = m->gen, .port = bpf_ntohs(tcp->dest), .proto = IPPROTO_TCP};
-        if (tcp->syn && !tcp->ack && bpf_map_lookup_elem(&policy_inbound, &ik)) {
-            struct ct_key_t rk = {
-                .ifindex = ifindex,
-                .gen = m->gen,
-                .sip = ip->daddr,
-                .dip = ip->saddr,
-                .sport = bpf_ntohs(tcp->dest),
-                .dport = bpf_ntohs(tcp->source),
-                .proto = IPPROTO_TCP,
-            };
+        if (!tcp->syn || tcp->ack) return TC_ACT_OK;
+        __u16 dport = bpf_ntohs(tcp->dest);
+        struct ct_key_t rk = {
+            .ifindex = ifindex,
+            .gen = m->gen,
+            .sip = ip->daddr,
+            .dip = ip->saddr,
+            .sport = dport,
+            .dport = bpf_ntohs(tcp->source),
+            .proto = IPPROTO_TCP,
+        };
+        /* An entry means the container opened this tuple (PENDING) or the
+         * SYN is a retransmit: not a new inbound flow. */
+        if (bpf_map_lookup_elem(&ct, &rk)) return TC_ACT_OK;
+        struct inbound_key_t ik = {.gen = m->gen, .port = dport, .proto = IPPROTO_TCP};
+        if (bpf_map_lookup_elem(&policy_inbound, &ik)) {
             ct_put_flags(&rk, VERDICT_ALLOW, BPF_NOEXIST);
         }
+        emit(ifindex, ip->daddr, ip->saddr, rk.dport, dport, IPPROTO_TCP, VERDICT_ALLOW,
+             REASON_INGRESS, 0, 0);
         return TC_ACT_OK;
     }
     if (ip->protocol != IPPROTO_UDP) return TC_ACT_OK;
@@ -1200,20 +1215,23 @@ int blocky_response(struct __sk_buff *skb)
     struct udphdr *u = l4;
     __u16 sport = bpf_ntohs(u->source);
     if (sport != 53) {
-        struct inbound_key_t ik = {.gen = m->gen, .port = bpf_ntohs(u->dest), .proto = IPPROTO_UDP};
-        if (!bpf_map_lookup_elem(&policy_inbound, &ik)) return TC_ACT_OK;
+        __u16 dport = bpf_ntohs(u->dest);
         struct ct_key_t rk = {
             .ifindex = ifindex,
             .gen = m->gen,
             .sip = ip->daddr,
             .dip = ip->saddr,
-            .sport = bpf_ntohs(u->dest),
+            .sport = dport,
             .dport = sport,
             .proto = IPPROTO_UDP,
         };
-        if (!bpf_map_lookup_elem(&ct, &rk)) {
+        if (bpf_map_lookup_elem(&ct, &rk)) return TC_ACT_OK;
+        struct inbound_key_t ik = {.gen = m->gen, .port = dport, .proto = IPPROTO_UDP};
+        if (bpf_map_lookup_elem(&policy_inbound, &ik)) {
             ct_put_flags(&rk, VERDICT_ALLOW, BPF_NOEXIST);
         }
+        emit(ifindex, ip->daddr, ip->saddr, sport, dport, IPPROTO_UDP, VERDICT_ALLOW,
+             REASON_INGRESS, 0, 0);
         return TC_ACT_OK;
     }
 

@@ -50,6 +50,7 @@ const (
 	reasonSNIDenied        uint8 = 14
 	reasonPortDenied       uint8 = 15
 	reasonCIDRDenied       uint8 = 16
+	reasonIngress          uint8 = 17
 )
 
 // kernelFlowEvent mirrors struct flow_event_t in blocky.c.
@@ -235,6 +236,10 @@ func toFlowEvent(k *kernelFlowEvent) types.FlowEvent {
 		Protocol:  protoString(k.Proto),
 		Verdict:   verdictFromKernel(k.Verdict),
 		Reason:    reasonFromKernel(k.Reason),
+		Direction: types.DirEgress,
+	}
+	if k.Reason == reasonIngress {
+		out.Direction = types.DirIngress
 	}
 	if k.NameLen > 0 {
 		n := min(int(k.NameLen&sniLenMask), nameProbeBytes)
@@ -317,6 +322,8 @@ func reasonFromKernel(r uint8) types.Reason {
 		return types.ReasonPortDenied
 	case reasonCIDRDenied:
 		return types.ReasonCIDRDenied
+	case reasonIngress:
+		return types.ReasonIngress
 	default:
 		return types.ReasonNoPolicy
 	}

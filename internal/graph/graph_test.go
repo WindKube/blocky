@@ -350,3 +350,13 @@ func TestPurge(t *testing.T) {
 		t.Errorf("dns edge = %+v, want only keep.test queried", d)
 	}
 }
+
+func TestIngressIsNotAnEdge(t *testing.T) {
+	g := newGraph(Limits{})
+	in := ev(0, "172.17.0.3", 8080, "", types.VerdictAllow, types.ReasonIngress)
+	in.Direction = types.DirIngress
+	g.Observe(in)
+	if s := g.Snapshot(all()); len(s.Edges) != 0 {
+		t.Errorf("edges = %+v", s.Edges)
+	}
+}
