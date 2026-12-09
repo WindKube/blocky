@@ -21,7 +21,7 @@ templ Filters() {
 			style="padding:12px 16px; display:flex; flex-direction:column; gap:14px;"
 		>
 			@filterText("container", "Container", "name substring")
-			@filterText("name", "Name", "SNI or QNAME substring")
+			@filterText("name", "Name", "SNI, Host or QNAME substring")
 			@filterText("dport", "Destination port", "443,53")
 			@filterCheckboxGroup("verdict", "Verdict", []filterOption{
 				{Value: "allow", Label: "allow"},
@@ -38,16 +38,20 @@ templ Filters() {
 			@filterCheckboxGroup("reason", "Reason", []filterOption{
 				{Value: "sni-allowed", Label: "sni-allowed"},
 				{Value: "sni-blocked", Label: "sni-blocked"},
+				{Value: "host-allowed", Label: "host-allowed"},
+				{Value: "host-blocked", Label: "host-blocked"},
 				{Value: "dns-exempt", Label: "dns-exempt"},
 				{Value: "port-allowed", Label: "port-allowed"},
 				{Value: "port-blocked", Label: "port-blocked"},
 				{Value: "cidr-allowed", Label: "cidr-allowed"},
 				{Value: "non-tls-restricted", Label: "non-tls-restricted"},
 				{Value: "tls-parse-failed", Label: "tls-parse-failed"},
+				{Value: "http-parse-failed", Label: "http-parse-failed"},
 				{Value: "quarantined", Label: "quarantined"},
 				{Value: "ipv6-blocked", Label: "ipv6-blocked"},
 				{Value: "dns-blocked", Label: "dns-blocked"},
 				{Value: "sni-denied", Label: "sni-denied"},
+				{Value: "host-denied", Label: "host-denied"},
 				{Value: "port-denied", Label: "port-denied"},
 				{Value: "cidr-denied", Label: "cidr-denied"},
 				{Value: "ingress", Label: "ingress"},

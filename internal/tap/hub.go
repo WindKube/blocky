@@ -245,6 +245,7 @@ func (h *Hub) decorate(ev *types.FlowEvent) {
 	if ev.Name == "" && h.cache != nil && !ev.Ingress() {
 		if name, ok := h.cache.Lookup(ev.Ifindex, ev.DstIP); ok {
 			ev.Name = name
+			ev.NameSource = types.NameSourceDNSAnswer
 		}
 	}
 }

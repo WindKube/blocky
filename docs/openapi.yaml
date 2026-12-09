@@ -302,7 +302,7 @@ components:
             - array
             - "null"
         allowed_https_domains:
-          description: "TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering."
+          description: "Names allowed by TLS SNI on tcp/443 and by HTTP Host on tcp/80: exact names, or *.example.com for example.com and every name under it. Empty: no name filtering."
           examples:
             - - www.google.com
           items:
@@ -330,7 +330,7 @@ components:
             - array
             - "null"
         denied_https_domains:
-          description: TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too.
+          description: Names denied by TLS SNI on tcp/443 and by HTTP Host on tcp/80, exact or *.example.com. A deny beats any allow and applies in observe mode too.
           examples:
             - - gist.github.com
           items:
@@ -700,6 +700,13 @@ components:
           format: int64
           type: integer
         name:
+          type: string
+        name_source:
+          enum:
+            - sni
+            - http-host
+            - dns-query
+            - dns-answer
           type: string
         protocol:
           type: string
@@ -1241,7 +1248,7 @@ components:
             - array
             - "null"
         allowed_https_domains:
-          description: "TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering."
+          description: "Names allowed by TLS SNI on tcp/443 and by HTTP Host on tcp/80: exact names, or *.example.com for example.com and every name under it. Empty: no name filtering."
           examples:
             - - www.google.com
           items:
@@ -1269,7 +1276,7 @@ components:
             - array
             - "null"
         denied_https_domains:
-          description: TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too.
+          description: Names denied by TLS SNI on tcp/443 and by HTTP Host on tcp/80, exact or *.example.com. A deny beats any allow and applies in observe mode too.
           examples:
             - - gist.github.com
           items:

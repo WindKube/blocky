@@ -691,7 +691,7 @@ func ruleForm(action string, o configsrc.Object, withName bool) templ.Component 
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 62, "\"></label> <span class=\"policy-form__hint\">TLS SNI names on tcp/443, comma separated: exact names, or *.example.com for example.com and every name under it.</span> <label class=\"policy-form__field\"><span class=\"policy-form__label\">Allow ports</span> <input name=\"ports\" value=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 62, "\"></label> <span class=\"policy-form__hint\">Names, comma separated, matched on the TLS SNI (tcp/443) and the HTTP Host (tcp/80): exact names, or *.example.com for example.com and every name under it.</span> <label class=\"policy-form__field\"><span class=\"policy-form__label\">Allow ports</span> <input name=\"ports\" value=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -769,7 +769,7 @@ func ruleForm(action string, o configsrc.Object, withName bool) templ.Component 
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 68, "\"></label> <span class=\"policy-form__hint\">Exact names or *.example.com, checked against the TLS SNI on tcp/443.</span> <label class=\"policy-form__field\"><span class=\"policy-form__label\">Deny ports</span> <input name=\"denied_ports\" value=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 68, "\"></label> <span class=\"policy-form__hint\">Exact names or *.example.com, checked against the TLS SNI on tcp/443 and the HTTP Host on tcp/80.</span> <label class=\"policy-form__field\"><span class=\"policy-form__label\">Deny ports</span> <input name=\"denied_ports\" value=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
