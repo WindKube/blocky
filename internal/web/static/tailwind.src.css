@@ -828,3 +828,5 @@ button, input, select { font-family: inherit; color: inherit; }
 
 a.cont__name { color: inherit; text-decoration: none; }
 a.cont__name:hover { text-decoration: underline; }
+a.top-dest__name { text-decoration: none; }
+a.top-dest__name:hover { text-decoration: underline; }

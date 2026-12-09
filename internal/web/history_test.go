@@ -98,3 +98,34 @@ func TestPolicyToastTriggersRefresh(t *testing.T) {
 		t.Errorf("HX-Trigger = %q", w.Header().Get("HX-Trigger"))
 	}
 }
+
+func TestDestinationsPage(t *testing.T) {
+	now := time.Now()
+	h := historyHandler(t,
+		types.FlowEvent{Timestamp: now, ContainerName: "web", Name: "a.test", DstIP: "1.2.3.4", DstPort: 443, Protocol: "tcp",
+			Verdict: types.VerdictAllow, Reason: types.ReasonSNIAllowed},
+		types.FlowEvent{Timestamp: now, ContainerName: "api", Name: "a.test", DstIP: "1.2.3.5", DstPort: 443, Protocol: "tcp",
+			Verdict: types.VerdictDrop, Reason: types.ReasonSNIBlocked},
+		types.FlowEvent{Timestamp: now, ContainerName: "api", DstIP: "9.9.9.9", DstPort: 22, Protocol: "tcp",
+			Verdict: types.VerdictDrop, Reason: types.ReasonPortBlocked})
+
+	body := get(t, h, "/destinations?range=1h")
+	for _, want := range []string{`data-host="a.test"`, `data-host="9.9.9.9"`, `href="/destinations?host=a.test&amp;range=1h"`, `aria-current="page"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list lacks %q", want)
+		}
+	}
+	if body := get(t, h, "/destinations?range=1h&search=9.9"); strings.Contains(body, `data-host="a.test"`) {
+		t.Error("search keeps a.test")
+	}
+	body = get(t, h, "/destinations?range=1h&host=A.test")
+	for _, want := range []string{
+		`id="host-title">a.test<`, `data-container="web"`, `data-container="api"`, `href="/containers/web?range=1h"`,
+		`data-total="allowed">1<`, `data-total="blocked">1<`, `>1.2.3.4<`, `>1.2.3.5<`,
+		`/api/v1/destinations/a.test/stats?direction=&amp;range=1h`, `data-containers="true"`, `name="host" value="a.test"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("stats lack %q", want)
+		}
+	}
+}

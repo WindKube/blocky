@@ -2,6 +2,7 @@ package views
 
 import (
 	"net/url"
+	"strconv"
 
 	"blocky/internal/history"
 	"blocky/internal/types"
@@ -29,7 +30,9 @@ type History struct {
 	Range     string
 	Direction string
 	Search    string
-	Totals    history.Counts
+	// Host is the destination a Destinations page shows statistics for.
+	Host   string
+	Totals history.Counts
 	// SeriesURL is the API endpoint history.js polls for the chart.
 	SeriesURL string
 }
@@ -45,6 +48,9 @@ type DestRow struct {
 // rng.
 func (h History) Query(rng string) string {
 	q := url.Values{"range": {rng}}
+	if h.Host != "" {
+		q.Set("host", h.Host)
+	}
 	if h.Direction != "" {
 		q.Set("direction", h.Direction)
 	}
@@ -159,23 +165,30 @@ templ historyChart(h History, label string) {
 				}
 			</span>
 			<div class="spacer"></div>
-			<nav class="tabs" aria-label="History range">
-				for _, r := range []string{"1h", "24h", "7d"} {
-					if r == h.Range {
-						<a href={ templ.SafeURL("?" + h.Query(r)) } class="is-active" aria-current="true">{ r }</a>
-					} else {
-						<a href={ templ.SafeURL("?" + h.Query(r)) }>{ r }</a>
-					}
-				}
-			</nav>
+			@rangeTabs(h)
 		</div>
-		<div id="history-chart" class="hist__chart" data-src={ h.SeriesURL } role="img" aria-label={ label }></div>
+		<div id="history-chart" class="hist__chart" data-src={ h.SeriesURL } data-containers={ strconv.FormatBool(h.Host != "") } role="img" aria-label={ label }></div>
 	</div>
+}
+
+templ rangeTabs(h History) {
+	<nav class="tabs" aria-label="History range">
+		for _, r := range []string{"1h", "24h", "7d"} {
+			if r == h.Range {
+				<a href={ templ.SafeURL("?" + h.Query(r)) } class="is-active" aria-current="true">{ r }</a>
+			} else {
+				<a href={ templ.SafeURL("?" + h.Query(r)) }>{ r }</a>
+			}
+		}
+	</nav>
 }
 
 templ historyFilters(h History, label string) {
 	<form class="hist__filters" method="get" aria-label={ label }>
 		<input type="hidden" name="range" value={ h.Range }/>
+		if h.Host != "" {
+			<input type="hidden" name="host" value={ h.Host }/>
+		}
 		<label for="hist-search" class="sr-only">Search</label>
 		<input id="hist-search" type="search" name="search" value={ h.Search } placeholder="domain or IP" class="btn hist__search"/>
 		<label for="hist-direction" class="sr-only">Direction</label>
@@ -213,7 +226,11 @@ templ DestTable(container string, rows []DestRow) {
 					<td>
 						<div class="domain">
 							<span class="domain__favicon">{ components.FirstUpper(r.Host) }</span>
-							<span class="domain__name">{ r.Host }</span>
+							if r.Kind == history.KindDomain || r.Kind == history.KindIP {
+								<a class="domain__name" href={ templ.SafeURL("/destinations?" + url.Values{"host": {r.Host}}.Encode()) } title="Every container reaching this destination">{ r.Host }</a>
+							} else {
+								<span class="domain__name">{ r.Host }</span>
+							}
 							if r.Kind == history.KindDomain && len(r.IPs) > 0 {
 								<span class="mono faint hist__ips" title={ joinIPs(r.IPs) }>{ r.IPs[len(r.IPs)-1] }</span>
 							}

@@ -10,6 +10,8 @@
 //     traffic history: totals, chart and destinations.
 //   - Live traffic  `/traffic`       — full-screen chart + recent table +
 //     filter rail.
+//   - Destinations  `/destinations`  — every domain and IP from the traffic
+//     history across containers; ?host= shows one destination's statistics.
 //   - Map at        `/map`           — connection graph from /api/v1/graph.
 //   - DNS at        `/dns`           — chart + UDP/53 live table + IP→domain
 //     cache snapshot.
@@ -80,6 +82,7 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/containers/:name", h.ContainerPage)
 	r.GET("/containers/:name/destinations", h.ContainerDestinations)
 	r.GET("/traffic", h.TrafficPage)
+	r.GET("/destinations", h.DestinationsPage)
 	r.GET("/map", h.MapPage)
 	r.GET("/dns", h.DNSPage)
 	r.GET("/dns/cache", h.CacheSnapshot)
