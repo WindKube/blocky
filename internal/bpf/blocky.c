@@ -804,7 +804,7 @@ static __always_inline __u8 http_lower(__u8 b)
 }
 
 /* One authority byte. A '\\' ends the host too: some URL parsers read it as
- * '/', and stopping there never yields a name the server wouldn't use. */
+ * '/'. Any other byte outside printable ASCII fails the parse. */
 static __always_inline long http_auth(struct http_ctx_t *c, __u8 b)
 {
     if (b == '@') {
@@ -812,8 +812,13 @@ static __always_inline long http_auth(struct http_ctx_t *c, __u8 b)
         c->state = HS_AUTH;
         return 0;
     }
-    if (b <= ' ' || b >= 0x7f || b == '/' || b == '?' || b == '#' || b == '\\') {
+    if (b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '/' || b == '?' || b == '#' ||
+        b == '\\') {
         c->done = c->written > 0 ? HTTP_FOUND : HTTP_NONE;
+        return 1;
+    }
+    if (b < ' ' || b >= 0x7f) {
+        c->done = HTTP_NONE; /* a cut name could match a rule the server never sees */
         return 1;
     }
     if (c->state == HS_AUTH_PORT) return 0;
@@ -944,12 +949,16 @@ static __always_inline int parse_http_host(struct __sk_buff *skb, __u32 payload_
     __u32 zero = 0;
     struct http_ctx_t *c = bpf_map_lookup_elem(&http_scratch, &zero);
     if (!c) return -1;
-    __u32 n = avail < HTTP_SCAN_LEN ? avail : HTTP_SCAN_LEN;
+    /* 64-bit, so no zero-extension separates the bound checks from the
+     * value the helper gets, and the barrier keeps clang from dropping the
+     * zero check it can prove but the verifier can't. */
+    __u64 n = avail;
+    if (n > HTTP_SCAN_LEN) n = HTTP_SCAN_LEN;
     asm volatile("" : "+r"(n));
-    if (n < 1 || n > HTTP_SCAN_LEN) return -1;
+    if (n == 0 || n > HTTP_SCAN_LEN) return -1;
     if (bpf_skb_load_bytes(skb, payload_off, c->buf, n) < 0) return -1;
     __builtin_memset(c->out, 0, NAME_BUF_LEN);
-    c->len = n;
+    c->len = (__u32)n;
     c->pos = 0;
     c->written = 0;
     c->mark = 0;

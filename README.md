@@ -43,12 +43,12 @@ Typical use cases:
 ## Features
 
 - **Simple policy.** No sidecars, no daemon-set, no DSL: three Docker labels, or the same fields in a YAML file or the dashboard.
-- **TLS SNI allow-listing** on tcp/443 without TLS termination.
+- **Name allow- and deny-lists** on the TLS SNI (tcp/443, no TLS termination) and the HTTP Host (tcp/80).
 - **L4 port allow-listing** for everything else.
 - **Observe-only mode** for discovery before lockdown.
 - **In-kernel enforcement** via TCX (Linux ≥ 6.6), CO-RE compiled.
 - **Live dashboard and WebSocket tap** of every new outbound flow, per container.
-- **DNS-aware events** — SNI and DNS QNAME share a single event stream.
+- **DNS-aware events** — SNI, HTTP Host and DNS QNAME share a single event stream, each flow tagged with where its name came from.
 - **Connection map** — per container, the domains, IPs, resolvers and other containers it reached, on which ports, allowed or dropped.
 - **Traffic history** — kept on disk for 7 days: each container's page charts its allowed, blocked and observed flows and lists every domain and IP it reached (and every peer that connected to it, recorded but never blocked), with first/last seen and the rule that matched; the Destinations view shows the same across containers, down to one domain's ports, addresses and containers.
 
@@ -62,7 +62,8 @@ see [Scope](#scope)):
 1. The reconciler resolves the host-side end of each of the container's veth
    pairs (one per network, also after `docker network connect`).
 2. A CO-RE eBPF program is attached to the veth with TCX.
-3. The program parses the TLS ClientHello on tcp/443 to extract SNI, falls
+3. The program parses the TLS ClientHello on tcp/443 to extract SNI (and the
+   first HTTP request on tcp/80 to extract its Host), falls
    back to the port allow-list for other traffic, and consults a
    connection-tracking map so only the first packet of each flow incurs full
    inspection.
@@ -128,10 +129,10 @@ compose independently on top of `enabled`.
 | Label                            | Description                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `blocky.enabled`                 | Required opt-in. Accepts `true`, `1`, `yes`, `on` (case-insensitive). Anything else means the container is not managed.      |
-| `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated names; `*.example.com` matches `example.com` and every name under it. Max 16 entries, each ≤ 31 bytes. |
+| `blocky.allowed-https-domains`   | Name allow-list, matched on the TLS SNI of tcp/443 and the HTTP Host of tcp/80. Comma-separated names; `*.example.com` matches `example.com` and every name under it. Max 16 entries, each ≤ 31 bytes. |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
 | `blocky.allowed-cidrs`           | Destination allow-list: comma-separated IPv4 addresses (a /32) or CIDR ranges. Any flow to them passes, whatever the port or SNI. Max 64. |
-| `blocky.denied-https-domains`    | SNI deny-list, same syntax as `allowed-https-domains`. Max 16.                                                               |
+| `blocky.denied-https-domains`    | Name deny-list (SNI and HTTP Host), same syntax as `allowed-https-domains`. Max 16.                                          |
 | `blocky.denied-ports`            | Destination ports dropped (tcp and udp), whatever the allow rules say. Max 16.                                               |
 | `blocky.denied-cidrs`            | IPv4 addresses or ranges dropped, whatever the allow rules say. Max 64.                                                      |
 | `blocky.ignore`                  | With `BLOCKY_SCOPE=all` or `selected`, don't observe this container. Never exempts it from a policy.                         |
@@ -145,9 +146,9 @@ blocky is concerned.
 | `allowed-https-domains` | `allowed-ports` | Behaviour                                                                                                                        |
 | ----------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | absent                  | absent          | **Observe-only.** BPF attached, every flow allowed, every flow emitted. Use this to see what a container does before locking it down. |
-| set                     | absent          | **Legacy mode.** DNS (udp+tcp/53) to the container's resolvers exempt; tcp/443 must match SNI; everything else dropped.          |
+| set                     | absent          | **Legacy mode.** DNS (udp+tcp/53) to the container's resolvers exempt; tcp/443 must match SNI, tcp/80 must match the HTTP Host; everything else dropped. |
 | absent                  | set             | **Port-only mode.** Port in list ⇒ allowed (any payload); not in list ⇒ dropped. No SNI parsing.                                 |
-| set                     | set             | Port allow-list gates first. On tcp/443, SNI must also match. Other allowed ports pass without L7 inspection.                    |
+| set                     | set             | Port allow-list gates first. On tcp/443 the SNI, on tcp/80 the HTTP Host must also match. Other allowed ports pass without L7 inspection. |
 
 `allowed-cidrs` is added to any of these (like Cilium's `toCIDR` without
 `toPorts`): a flow to a listed range passes on any port, with no SNI check,
@@ -183,13 +184,56 @@ are enforced on observe policies too, and a policy with only deny rules
 observes everything else. A denied port or range drops the flow on any port
 or protocol (`port-denied`, `cidr-denied`), DNS to the resolvers included.
 
-Names are matched on the TLS SNI only, so a denied name is enforced on
-tcp/443 flows that carry one; a flow without a ClientHello the kernel can
+Names are matched on the TLS SNI of tcp/443 and the HTTP Host of tcp/80
+(see [Plain HTTP](#plain-http)), so a denied name is enforced on those flows
+when they carry one; a flow without a ClientHello or request the kernel can
 read keeps the verdict of the port and CIDR rules. A wildcard `*.example.com`
 matches the apex and any name ending in `.example.com`, never
 `badexample.com`. SNIs longer than 31 bytes are matched by their last 32
 bytes: suffix rules (allow and deny) still apply to them, exact names never
 match, and the flow shows the name as `…` plus that tail.
+
+### Plain HTTP
+
+On tcp/80 the name is read from the first request of the connection, the way
+the SNI is read from the ClientHello on tcp/443, and goes through the same
+allow, deny and wildcard rules (reasons `host-allowed`, `host-blocked`,
+`host-denied`). It is the authority of an absolute-form target
+(`GET http://example.com/ HTTP/1.1`, which a server must prefer over Host) or
+of a `CONNECT example.com:443`, else the first `Host` header, with its port
+and any `user@` dropped and lowercased. Names longer than 31 bytes are
+matched by their tail as for the SNI.
+
+Limits, all by design of a single-packet, in-kernel check:
+
+- Only the first TCP segment is read, and only its first 1024 bytes: a
+  request whose name is in a later segment (a client that writes the headers
+  in pieces) or past 1024 bytes (a very long URL before `Host`) is dropped
+  with `http-parse-failed` when the name must match, like a ClientHello the
+  kernel can't read. curl, browsers and the common HTTP libraries send the
+  request line and `Host` in the first segment.
+- Anything else on tcp/80 (HTTP/2 with prior knowledge, which carries no
+  `Host` line, TLS, other protocols, a `Host` with an IPv6 literal or bytes
+  outside printable ASCII) is `http-parse-failed` too.
+- Only the first request is checked: later requests on a keep-alive
+  connection reuse its verdict, and could name another virtual host on the
+  same server. As with the SNI, the name is what the client says: a client
+  that wants to can send an allowed name to any address. Name rules keep an
+  honest client in line; against a hostile one, pair them with
+  `allowed-cidrs`/`denied-cidrs`.
+- Only tcp/80 is inspected; HTTP on another allowed port passes by its port.
+- Like tcp/443, an enforced policy change cuts open tcp/80 connections that
+  are name-checked (the next segment isn't a request start).
+- A legacy-mode policy (names, no port list) now also lets HTTP to an allowed
+  name through, as it does HTTPS. List ports (without 80) to keep plain HTTP
+  out.
+
+Live traffic shows where each flow's name came from: `sni`, `host` (the HTTP
+request), or `dns`. A `dns` name is either the question of a DNS query, or,
+for a flow the kernel saw no name in, the name the container last resolved
+the destination IP to; that one is only a label, domain rules never matched
+it. The tap and API carry it as `name_source` (`sni`, `http-host`,
+`dns-query`, `dns-answer`).
 
 ## Policy sources
 
@@ -239,8 +283,8 @@ to the API.
 ### Allow and block from live traffic
 
 On the Live traffic page each row has a control for its destination: the TLS
-SNI name for HTTPS, the destination port and IP for anything else (an HTTPS
-flow without an SNI included), and both the queried name and port 53 for DNS.
+SNI name for HTTPS, the Host for HTTP, the destination port and IP for
+anything else (an HTTPS or HTTP flow without a name included), and both the queried name and port 53 for DNS.
 Allowing an IP adds it as a /32 CIDR rule, for every port; flows with a name
 get no IP control, since a name rule covers every IP the name resolves to. The control shows whether the
 container's policy allows it (`allowed`, `blocked`, `would block` in observe
@@ -250,7 +294,8 @@ dashboard edit (`ui`) through the same rules as the Rules page:
 - A container with no policy gets a new dashboard policy in observe mode, as
   does a rule added to an observe-only policy: allowing one destination never
   starts blocking the others. Switch to enforce on the Rules page.
-- Allowing a name on a policy with a port list also adds 443. Ports can't be
+- Allowing a name on a policy with a port list also adds 443 (80 for a name
+  from an HTTP row). Ports can't be
   added to a DNS+HTTPS (domains-only) policy here, since a port list must name
   53 and 443 too. Allowing something denied removes its deny entry first;
   one denied only by a broader entry (a wildcard, a range, its port) is
@@ -261,7 +306,7 @@ dashboard edit (`ui`) through the same rules as the Rules page:
 - Policies from labels, the YAML file, or locked API policies show disabled
   controls saying where to change them; no shadowed dashboard policy is created.
 - Changing an enforced policy asks for confirmation, since it cuts the
-  container's open HTTPS connections. Each change can be undone from the
+  container's open HTTPS (and name-checked HTTP) connections. Each change can be undone from the
   notice it shows, unless the policy changed again since, and is logged with
   the admin user and client address. New rows wait while the pointer is over
   the table, so a button never moves under the cursor.
@@ -552,9 +597,10 @@ it. The dashboard asks for a login and keeps the token in an HttpOnly cookie.
 and the plain `BLOCKY_ADMIN_PASSWORD`; with only a password hash set, pass the
 token. The password is never logged or shown.
 
-Tap events carry a single `name` field that holds the TLS SNI (for tcp/443)
-or the DNS QNAME (for udp/53) — so `blocky tap` shows both what was
-resolved and what was connected to for the same container.
+Tap events carry a single `name` field that holds the TLS SNI (for tcp/443),
+the HTTP Host (for tcp/80) or the DNS QNAME (for udp/53) — so `blocky tap`
+shows both what was resolved and what was connected to for the same
+container. `name_source` says which one it is (see [Plain HTTP](#plain-http)).
 
 <p align="center">
   <img src="docs/screenshots/live-traffic.png" alt="Live traffic view" width="820"/>
@@ -605,7 +651,8 @@ Daemon settings are environment variables. Policies are covered in
 
 ¹ A full map evicts the least recently used flow. An evicted tcp/443
 connection that is still open can't be re-judged mid-stream (no ClientHello)
-and is cut with reason `tls-parse-failed`, so size it above the number of
+and is cut with reason `tls-parse-failed` (a name-checked tcp/80 one with
+`http-parse-failed`), so size it above the number of
 concurrent flows on the host. A new TCP connection (SYN) is always judged
 again, even if its 5-tuple has a cached verdict.
 
@@ -633,8 +680,9 @@ The Go module is named `blocky`. To vendor it under your own path, update
 Out of scope today, possibly later:
 
 - IPv6 rules (IPv6 is dropped under a policy today).
-- HTTP (port 80) Host-header inspection.
-- DNS proxy / IP learning for arbitrary FQDNs (Cilium-style).
+- Name rules for traffic without a readable name (other ports, raw TCP/UDP,
+  HTTP/2 cleartext, TLS without SNI) by DNS-answer correlation or a DNS
+  proxy (Cilium-style).
 - Multi-host mode.
 - Exact matching of hostnames longer than 31 bytes (only their tail is
   matched today).

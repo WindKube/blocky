@@ -219,3 +219,25 @@ func TestCacheTBodyGroupsIPs(t *testing.T) {
 		t.Errorf("name should appear exactly once, got %d", strings.Count(out, "www.google.com"))
 	}
 }
+
+func TestFlowRowNameSource(t *testing.T) {
+	for src, want := range map[types.NameSource]string{
+		types.NameSourceSNI:       `data-source="sni"`,
+		types.NameSourceHTTPHost:  `data-source="http-host"`,
+		types.NameSourceDNSQuery:  `data-source="dns-query"`,
+		types.NameSourceDNSAnswer: `data-source="dns-answer"`,
+		"":                        "",
+	} {
+		ev := types.FlowEvent{ContainerName: "web", Name: "a.test", NameSource: src, DstIP: "10.0.0.1", DstPort: 80, Protocol: "tcp"}
+		out := string(renderToBytes(t, components.FlowRow(ev, false, nil, nil)))
+		if want == "" {
+			if strings.Contains(out, "name-src") {
+				t.Errorf("no source: badge rendered: %s", out)
+			}
+			continue
+		}
+		if !strings.Contains(out, want) || !strings.Contains(out, `class="badge is-muted name-src"`) {
+			t.Errorf("%s: missing %s in %s", src, want, out)
+		}
+	}
+}

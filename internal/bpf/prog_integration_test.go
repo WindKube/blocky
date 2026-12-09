@@ -422,6 +422,7 @@ func TestProgRun(t *testing.T) {
 				{name: "long host matches a wildcard by its tail", pkt: tcp4(t, ctrIP, peerIP, 61010, 80, ack, httpGet(longHost)), want: actOK, event: allow(types.ReasonHostAllowed, tail(longHost)).host()},
 				{name: "no host header", pkt: tcp4(t, ctrIP, peerIP, 61011, 80, ack, req("GET / HTTP/1.1", "Accept: */*")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
 				{name: "empty host", pkt: tcp4(t, ctrIP, peerIP, 61012, 80, ack, req("GET / HTTP/1.1", "Host: ")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "non-ascii byte in the host", pkt: tcp4(t, ctrIP, peerIP, 61023, 80, ack, req("GET / HTTP/1.1", "Host: allowed.test\x80.evil.test")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
 				{name: "ipv6 literal host", pkt: tcp4(t, ctrIP, peerIP, 61013, 80, ack, req("GET / HTTP/1.1", "Host: [fd00::7]:80")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
 				{name: "split request: host in a later segment", pkt: tcp4(t, ctrIP, peerIP, 61014, 80, ack, []byte("GET / HTTP/1.1\r\nUser-Agent: x\r\n")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
 				{name: "split request: host cut off", pkt: tcp4(t, ctrIP, peerIP, 61015, 80, ack, []byte("GET / HTTP/1.1\r\nHost: allowed.te")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},

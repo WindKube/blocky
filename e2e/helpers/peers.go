@@ -36,13 +36,14 @@ https://allowed.test, https://blocked.test, https://api.allowed.test, https://gi
 	tls internal
 	respond "ok"
 }
-http://:8080 {
+http://:8080, http://:80 {
 	respond "ok"
 }
 `
 
 // Peers are the servers client containers talk to: Caddy answering TLS for
-// AllowedHost and BlockedHost on 443 and plain HTTP on 8080, and CoreDNS
+// AllowedHost and BlockedHost on 443 and plain HTTP (any Host) on 80 and
+// 8080, and CoreDNS
 // resolving both names to it. No test traffic leaves the host.
 type Peers struct {
 	TargetIP, DNSIP string
@@ -160,6 +161,13 @@ func (c *Client) HTTPS(t *testing.T, host string, resolve bool) bool {
 func (c *Client) HTTP(t *testing.T) bool {
 	t.Helper()
 	return c.curl(t, "http://"+c.peers.TargetIP+":8080/")
+}
+
+// HTTPHost fetches http://host/ (port 80) from the target, so the request
+// carries Host: host, and reports whether it succeeded.
+func (c *Client) HTTPHost(t *testing.T, host string) bool {
+	t.Helper()
+	return c.curl(t, "http://"+host+"/", "--resolve", host+":80:"+c.peers.TargetIP)
 }
 
 // HTTPTo fetches http://addr/ and reports whether it succeeded.

@@ -128,8 +128,8 @@ func TestHub_EnrichesNameFromDNSCache(t *testing.T) {
 
 	select {
 	case got := <-s.Channel():
-		if got.Name != "www.google.com" {
-			t.Errorf("Name = %q, want www.google.com (enriched from cache)", got.Name)
+		if got.Name != "www.google.com" || got.NameSource != types.NameSourceDNSAnswer {
+			t.Errorf("Name = %q from %q, want www.google.com from dns-answer (enriched from cache)", got.Name, got.NameSource)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for enriched event")
@@ -151,13 +151,14 @@ func TestHub_DoesNotOverwriteExistingName(t *testing.T) {
 	// Flow event already carries a Name (e.g., SNI). The hub must keep that.
 	in <- types.FlowEvent{
 		Ifindex: 7, DstIP: "1.2.3.4",
-		Name:    "from-sni.example.com",
-		Verdict: types.VerdictAllow,
+		Name:       "from-sni.example.com",
+		NameSource: types.NameSourceSNI,
+		Verdict:    types.VerdictAllow,
 	}
 
 	select {
 	case got := <-s.Channel():
-		if got.Name != "from-sni.example.com" {
+		if got.Name != "from-sni.example.com" || got.NameSource != types.NameSourceSNI {
 			t.Errorf("Name = %q, want from-sni.example.com (cache must not overwrite)", got.Name)
 		}
 	case <-time.After(time.Second):
