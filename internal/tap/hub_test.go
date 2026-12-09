@@ -246,7 +246,7 @@ func TestHub_ObserverSeesEveryEvent(t *testing.T) {
 	in := make(chan types.FlowEvent, 8)
 	h := tap.New(in, nil, nil, nil, &fakeRegistry{}, zerolog.Nop())
 	rec := &recorder{}
-	h.SetObserver(rec)
+	h.AddObserver(rec)
 	for i := 0; i < 3; i++ {
 		in <- types.FlowEvent{Verdict: types.VerdictAllow}
 	}
@@ -266,7 +266,7 @@ func TestHub_ExcludedEventsAreNotCollected(t *testing.T) {
 	flows := tap.NewFlowCache(8)
 	h := tap.New(in, nil, nil, flows, &fakeRegistry{}, zerolog.Nop())
 	rec := &recorder{}
-	h.SetObserver(rec)
+	h.AddObserver(rec)
 	h.SetExcluder(excludePort(5353))
 	s := h.Subscribe(tap.SubscriberFilter{})
 	for _, port := range []uint16{443, 5353, 80} {

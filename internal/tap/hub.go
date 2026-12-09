@@ -68,7 +68,7 @@ type Hub struct {
 	cache     *dns.Cache
 	flowCache *FlowCache
 	registry  Registry
-	observer  Observer
+	observers []Observer
 	excluder  Excluder
 	log       zerolog.Logger
 	bufSize   int
@@ -96,8 +96,8 @@ func New(in <-chan types.FlowEvent, resolved <-chan bpf.DNSResolved, cache *dns.
 	}
 }
 
-// SetObserver registers o. Call it before Run.
-func (h *Hub) SetObserver(o Observer) { h.observer = o }
+// AddObserver registers o. Call it before Run.
+func (h *Hub) AddObserver(o Observer) { h.observers = append(h.observers, o) }
 
 // SetExcluder registers x: events it excludes are dropped before the flow
 // cache, the observer and the subscribers. Call it before Run.
@@ -226,8 +226,8 @@ func (h *Hub) publish(ev types.FlowEvent) {
 	if h.flowCache != nil {
 		h.flowCache.Add(ev)
 	}
-	if h.observer != nil {
-		h.observer.Observe(ev)
+	for _, o := range h.observers {
+		o.Observe(ev)
 	}
 	h.broadcastLocked(ev)
 }

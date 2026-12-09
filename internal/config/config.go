@@ -37,6 +37,9 @@ type Config struct {
 	GraphMaxEdges            int           `env:"BLOCKY_GRAPH_MAX_EDGES" envDefault:"20000"`
 	GraphMaxDestPerContainer int           `env:"BLOCKY_GRAPH_MAX_DEST_PER_CONTAINER" envDefault:"1000"`
 	GraphRetention           time.Duration `env:"BLOCKY_GRAPH_RETENTION" envDefault:"24h"`
+	// HistoryMaxDestPerContainer caps the destinations the traffic history
+	// keeps per container; the rest are counted as "other destinations".
+	HistoryMaxDestPerContainer int `env:"BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER" envDefault:"1000"`
 	// ConfigFile is an optional YAML policy file, polled for changes.
 	ConfigFile string `env:"BLOCKY_CONFIG_FILE"`
 	// DataDir holds state blocky writes itself, e.g. dashboard-created policies.
@@ -55,12 +58,19 @@ type Config struct {
 	// Observe names the containers ScopeSelected observes, besides those
 	// labelled blocky.observe=true.
 	Observe []string `env:"BLOCKY_OBSERVE"`
+	// HistoryRetention is how long the traffic history keeps hourly counts
+	// ($BLOCKY_DATA_DIR/history.db). Default 168h.
+	HistoryRetention time.Duration `env:"BLOCKY_HISTORY_RETENTION"`
 	// With AdminUsername set, the API and the dashboard require credentials:
 	// AdminPassword or a bcrypt AdminPasswordHash.
 	AdminUsername     string `env:"BLOCKY_ADMIN_USERNAME"`
 	AdminPassword     string `env:"BLOCKY_ADMIN_PASSWORD" json:"-"`
 	AdminPasswordHash string `env:"BLOCKY_ADMIN_PASSWORD_HASH" json:"-"`
 }
+
+// DefaultHistoryRetention is the traffic history's retention when neither
+// the environment nor the config file sets one.
+const DefaultHistoryRetention = 7 * 24 * time.Hour
 
 // Scope values.
 const (
@@ -71,10 +81,12 @@ const (
 
 type fileSettings struct {
 	Settings struct {
-		LockAPIObjects bool   `yaml:"lock-api-objects"`
+		LockAPIObjects bool     `yaml:"lock-api-objects"`
 		Scope          string   `yaml:"scope"`
 		Observe        []string `yaml:"observe"`
-		Admin          struct {
+		// HistoryRetention is a Go duration ("72h").
+		HistoryRetention time.Duration `yaml:"history-retention"`
+		Admin            struct {
 			Username     string `yaml:"username"`
 			Password     string `yaml:"password"`
 			PasswordHash string `yaml:"password-hash"`
@@ -116,6 +128,15 @@ func Load(configFile string) (Config, error) {
 	if len(cfg.Observe) > 0 && cfg.Scope != ScopeSelected {
 		return Config{}, fmt.Errorf("BLOCKY_OBSERVE is set but BLOCKY_SCOPE=%s, not selected", cfg.Scope)
 	}
+	if cfg.HistoryRetention == 0 {
+		cfg.HistoryRetention = DefaultHistoryRetention
+	}
+	if cfg.HistoryRetention < time.Hour {
+		return Config{}, fmt.Errorf("BLOCKY_HISTORY_RETENTION=%s must be at least 1h", cfg.HistoryRetention)
+	}
+	if cfg.HistoryMaxDestPerContainer < 1 {
+		return Config{}, fmt.Errorf("BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER=%d must be ≥ 1", cfg.HistoryMaxDestPerContainer)
+	}
 	if cfg.MaxRulesPerContainer < 1 || cfg.MaxRulesPerContainer > policy.MaxRulesPerKind {
 		return Config{}, fmt.Errorf("BLOCKY_MAX_RULES_PER_CONTAINER=%d outside [1,%d]",
 			cfg.MaxRulesPerContainer, policy.MaxRulesPerKind)
@@ -156,6 +177,7 @@ func withFileSettings(cfg Config) (Config, error) {
 	}
 	s := doc.Settings
 	cfg.LockAPIObjects, cfg.Scope, cfg.Observe = s.LockAPIObjects, s.Scope, s.Observe
+	cfg.HistoryRetention = s.HistoryRetention
 	cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordHash = s.Admin.Username, s.Admin.Password, s.Admin.PasswordHash
 	path := cfg.ConfigFile
 	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD"); ok {

@@ -19,6 +19,7 @@ import (
 	"blocky/internal/docker"
 	"blocky/internal/exclude"
 	"blocky/internal/graph"
+	"blocky/internal/history"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"github.com/rs/zerolog"
@@ -119,9 +120,22 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 		MaxDestPerContainer: cfg.GraphMaxDestPerContainer,
 		Retention:           cfg.GraphRetention,
 	}, rec)
-	hub.SetObserver(g)
+	hub.AddObserver(g)
 	hub.SetExcluder(exFilter)
 	do.ProvideValue(i, g)
+
+	// Traffic history: per-container counts and destinations on disk. Without
+	// it the daemon still runs; only the history views stay empty.
+	hist, err := history.Open(filepath.Join(cfg.DataDir, "history.db"), history.Options{
+		Retention:           cfg.HistoryRetention,
+		MaxDestPerContainer: cfg.HistoryMaxDestPerContainer,
+	}, rec, log)
+	if err != nil {
+		log.Error().Err(err).Msg("traffic history disabled")
+	} else {
+		defer func() { _ = hist.Close() }()
+		hub.AddObserver(hist)
+	}
 
 	applyExclusions := func() {
 		if err := exFilter.Update(exclusions.Rules()); err != nil {
@@ -129,6 +143,9 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 		}
 		hub.Purge(exFilter.Hidden)
 		g.Purge(exFilter.Hidden)
+		if hist != nil {
+			hist.Purge(exFilter.Hidden)
+		}
 	}
 	applyExclusions()
 	exChanged := exclusions.Subscribe()
@@ -150,6 +167,9 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 	eg.Go(func() error { return rec.Run(gctx) })
 	eg.Go(func() error { return srv.Run(gctx) })
 	eg.Go(func() error { return g.Run(gctx) })
+	if hist != nil {
+		eg.Go(func() error { return hist.Run(gctx) })
+	}
 	eg.Go(func() error {
 		for {
 			select {
