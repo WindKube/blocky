@@ -277,16 +277,29 @@ func (r *Reconciler) reconcileAll(ctx context.Context) {
 	}
 }
 
-// observes reports whether a container no source defines is still watched:
-// only with BLOCKY_SCOPE=all, and never blocky itself or a blocky.ignore one.
+// observes reports whether a container no source defines is still watched,
+// never blocky itself. Scope all takes every container without
+// blocky.ignore; scope selected those named in BLOCKY_OBSERVE (the admin's
+// list beats blocky.ignore) or labelled blocky.observe without
+// blocky.ignore.
 func (r *Reconciler) observes(c docker.Container) bool {
-	return r.cfg.Scope == config.ScopeAll && c.ID != r.self &&
-		!policy.IsEnabled(c.Labels[policy.LabelKeyIgnore])
+	if c.ID == r.self {
+		return false
+	}
+	ignored := policy.IsEnabled(c.Labels[policy.LabelKeyIgnore])
+	switch r.cfg.Scope {
+	case config.ScopeAll:
+		return !ignored
+	case config.ScopeSelected:
+		return slices.Contains(r.cfg.Observe, c.Name) ||
+			(!ignored && policy.IsEnabled(c.Labels[policy.LabelKeyObserve]))
+	}
+	return false
 }
 
 // reconcile applies the effective policy for one running container. A
-// container no source defines is attached observe-only in scope all and not
-// managed at all otherwise (no record, no BPF). A policy that cannot be
+// container no source defines is attached observe-only when observes says so
+// and not managed at all otherwise (no record, no BPF). A policy that cannot be
 // applied quarantines the container instead of leaving it unfiltered, and a
 // container with a policy the BPF program cannot be attached to is paused.
 // An observed container is never quarantined or paused.

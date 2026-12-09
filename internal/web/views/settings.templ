@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"strings"
 
 	"blocky/internal/config"
 )
@@ -39,6 +40,9 @@ templ Settings(d SettingsData) {
 				@kv("BLOCKY_CONFIG_FILE", d.Cfg.ConfigFile)
 				@kv("BLOCKY_DATA_DIR", d.Cfg.DataDir)
 				@kv("BLOCKY_SCOPE", d.Cfg.Scope)
+				if d.Cfg.Scope == config.ScopeSelected {
+					@kv("BLOCKY_OBSERVE", strings.Join(d.Cfg.Observe, ", "))
+				}
 				@kv("BLOCKY_LOCK_API_OBJECTS", fmt.Sprintf("%t", d.Cfg.LockAPIObjects))
 				@kv("BLOCKY_ADMIN_USERNAME", d.Cfg.AdminUsername)
 			</dl>

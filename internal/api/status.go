@@ -49,12 +49,13 @@ type dnsEntry struct {
 
 type settingsOutput struct {
 	Body struct {
-		AuthEnabled          bool   `json:"auth_enabled" doc:"An admin user is configured"`
-		LockAPIObjects       bool   `json:"lock_api_objects" doc:"API policies are read-only in the dashboard"`
-		Scope                string `json:"scope" enum:"labeled,all" doc:"Containers blocky watches: labeled (only those with a policy) or all (the rest observe-only)"`
-		MaxRulesPerContainer int    `json:"max_rules_per_container"`
-		FlowCacheSize        int    `json:"flow_cache_size"`
-		ConfigFile           string `json:"config_file,omitempty"`
+		AuthEnabled          bool     `json:"auth_enabled" doc:"An admin user is configured"`
+		LockAPIObjects       bool     `json:"lock_api_objects" doc:"API policies are read-only in the dashboard"`
+		Scope                string   `json:"scope" enum:"labeled,all,selected" doc:"Containers blocky watches: labeled (only those with a policy), all (the rest observe-only) or selected (those with a policy, plus the selected ones observe-only)"`
+		Observe              []string `json:"observe" doc:"Container names scope selected observes, besides those labelled blocky.observe=true"`
+		MaxRulesPerContainer int      `json:"max_rules_per_container"`
+		FlowCacheSize        int      `json:"flow_cache_size"`
+		ConfigFile           string   `json:"config_file,omitempty"`
 	}
 }
 
@@ -126,6 +127,7 @@ func registerStatus(api huma.API, cfg config.Config, hub *tap.Hub, cache *dnscac
 		out := &settingsOutput{}
 		b := &out.Body
 		b.AuthEnabled, b.LockAPIObjects, b.Scope = cfg.AuthEnabled(), cfg.LockAPIObjects, cfg.Scope
+		b.Observe = append([]string{}, cfg.Observe...)
 		b.MaxRulesPerContainer, b.FlowCacheSize, b.ConfigFile = cfg.MaxRulesPerContainer, cfg.FlowCacheSize, cfg.ConfigFile
 		return out, nil
 	})

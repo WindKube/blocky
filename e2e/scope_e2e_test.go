@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +139,61 @@ func TestScopeAll(t *testing.T) {
 	defer problems.mu.Unlock()
 	for _, p := range problems.list {
 		t.Error(p)
+	}
+}
+
+// BLOCKY_SCOPE=selected observes only the containers named in
+// BLOCKY_OBSERVE or labelled blocky.observe=true, fail-open: one blocky
+// can't attach to is never paused. Everything else is left alone, and a
+// selected container with a policy is enforced as usual.
+func TestScopeSelected(t *testing.T) {
+	p := helpers.StartPeers(t)
+	byName := helpers.StartClient(t, p, "blocky-e2e-selected-name", nil)
+	byLabel := helpers.StartClient(t, p, "blocky-e2e-selected-label", map[string]string{"blocky.observe": "true"})
+	plain := helpers.StartClient(t, p, "blocky-e2e-selected-plain", nil)
+	webLabels := labels("https-domains", allowed)
+	webLabels["blocky.observe"] = "true"
+	web := helpers.StartClient(t, p, "blocky-e2e-selected-web", webLabels)
+	hostNet := helpers.StartNetworkClient(t, "blocky-e2e-selected-hostnet", "host")
+	d := helpers.StartDaemon(t, helpers.Options{Env: map[string]string{
+		"BLOCKY_SCOPE":   "selected",
+		"BLOCKY_OBSERVE": byName.Name + "," + hostNet.Name,
+	}})
+
+	d.WaitContainer(t, byName.Name, observed)
+	d.WaitContainer(t, byLabel.Name, observed)
+	d.WaitContainer(t, web.Name, active("docker"))
+	d.WaitContainer(t, hostNet.Name, func(c types.Container, found bool) bool {
+		return found && c.Status == "unobservable:unfilterable-interface" && !c.HasPolicy
+	})
+	if hostNet.Paused(t) {
+		t.Fatal("selected host-network container was paused")
+	}
+	if c, found := d.Container(t, plain.Name); found {
+		t.Fatalf("unselected container recorded: %+v", c)
+	}
+	var st struct {
+		Scope   string
+		Observe []string
+	}
+	d.JSON(t, "/api/v1/settings", &st)
+	if st.Scope != "selected" || strings.Join(st.Observe, ",") != byName.Name+","+hostNet.Name {
+		t.Errorf("settings = %+v", st)
+	}
+
+	expect(t, "unselected", plain.HTTPS(t, blocked, true), true)
+	expect(t, "selected by name", byName.HTTPS(t, blocked, true), true)
+	expect(t, "selected by label", byLabel.HTTP(t), true)
+	d.WaitFlow(t, "by name sni", flow(byName.Name, types.VerdictAllow, types.ReasonSNIAllowed, named(blocked)))
+	d.WaitFlow(t, "by label 8080", flow(byLabel.Name, types.VerdictAllow, types.ReasonPortAllowed, port(8080)))
+	expect(t, "selected policy enforced", web.HTTPS(t, blocked, true), false)
+	expect(t, "selected policy allows", web.HTTPS(t, allowed, true), true)
+
+	var flows struct{ Flows []types.FlowEvent }
+	d.JSON(t, "/api/v1/flows", &flows)
+	for _, ev := range flows.Flows {
+		if ev.ContainerName == plain.Name {
+			t.Errorf("unselected container emitted a flow: %+v", ev)
+		}
 	}
 }

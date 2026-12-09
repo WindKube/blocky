@@ -14,7 +14,7 @@ type RulesData struct {
 	// Status maps container name to the reconciler status of a running container.
 	Status   map[string]string
 	Writable bool
-	// Scope is BLOCKY_SCOPE: labeled or all.
+	// Scope is BLOCKY_SCOPE: labeled, all or selected.
 	Scope string
 	// Editable lists the origins whose policies the dashboard may change.
 	Editable map[configsrc.Origin]bool

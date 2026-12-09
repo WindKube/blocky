@@ -351,3 +351,76 @@ func TestUnobservableContainerIsDetached(t *testing.T) {
 		t.Fatal("ifindex 7 still mapped")
 	}
 }
+
+// Scope selected observes only containers named in BLOCKY_OBSERVE or
+// labelled blocky.observe; the admin's list beats blocky.ignore.
+func TestScopeSelectedPicksContainers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		observe  []string
+		labels   map[string]string
+		self     bool
+		observed bool
+	}{
+		"unselected":    {labels: map[string]string{"app": "x"}},
+		"other name":    {observe: []string{"atlantis"}},
+		"by name":       {observe: []string{"web"}, observed: true},
+		"by label":      {labels: map[string]string{"blocky.observe": "true"}, observed: true},
+		"label off":     {labels: map[string]string{"blocky.observe": "false"}},
+		"label ignored": {labels: map[string]string{"blocky.observe": "true", "blocky.ignore": "true"}},
+		"name ignored":  {observe: []string{"web"}, labels: map[string]string{"blocky.ignore": "true"}, observed: true},
+		"self by name":  {observe: []string{"web"}, self: true},
+		"self by label": {labels: map[string]string{"blocky.observe": "true"}, self: true},
+	} {
+		h := newHarness(t, t.TempDir())
+		h.r.cfg.Scope, h.r.cfg.Observe = config.ScopeSelected, tc.observe
+		c := hostNet("running", tc.labels)
+		if tc.self {
+			h.r.self = c.ID
+		}
+		h.run(t, c)
+		rec, ok := h.r.Get("c1")
+		if ok != tc.observed {
+			t.Fatalf("%s: recorded = %v (%+v), want %v", name, ok, rec, tc.observed)
+		}
+		if ok && (rec.HasPolicy || !rec.Policy.Observe || rec.Origin != "") {
+			t.Fatalf("%s: selected container enrolled: %+v", name, rec)
+		}
+		h.wantCalls(t)
+	}
+}
+
+// A selected container blocky can't attach to stays running and is shown
+// as unobservable, then is retried and recovers on the next reconcile.
+func TestScopeSelectedNeverPauses(t *testing.T) {
+	for mode, want := range map[string]string{
+		"host":          "unobservable:veth-not-found",
+		"container:abc": "unobservable:shared-netns",
+	} {
+		h := newHarness(t, t.TempDir())
+		h.r.cfg.Scope, h.r.cfg.Observe = config.ScopeSelected, []string{"web"}
+		c := hostNet("running", nil)
+		c.NetworkMode = mode
+		h.run(t, c)
+		rec, ok := h.r.Get("c1")
+		if !ok || rec.Status != want || rec.HasPolicy || !rec.Policy.Observe {
+			t.Fatalf("%s: record = %+v, want %s", mode, rec, want)
+		}
+		h.wantCalls(t)
+	}
+}
+
+// A selected container that also has a policy is enrolled: it fails closed.
+// Losing the policy makes it observed again, and it is unpaused.
+func TestScopeSelectedPolicyWins(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.r.cfg.Scope, h.r.cfg.Observe = config.ScopeSelected, []string{"web"}
+	h.run(t, hostNet("running", withPolicy))
+	if rec, _ := h.r.Get("c1"); rec.Status != "paused:veth-not-found" || !rec.HasPolicy {
+		t.Fatalf("record = %+v, want paused:veth-not-found", rec)
+	}
+	h.run(t, hostNet("paused", map[string]string{}))
+	if rec, _ := h.r.Get("c1"); rec.Status != "unobservable:veth-not-found" || rec.HasPolicy {
+		t.Fatalf("record = %+v, want unobservable:veth-not-found", rec)
+	}
+	h.wantCalls(t, "pause c1", "unpause c1")
+}
