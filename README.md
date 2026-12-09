@@ -124,9 +124,12 @@ compose independently on top of `enabled`.
 | Label                            | Description                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `blocky.enabled`                 | Required opt-in. Accepts `true`, `1`, `yes`, `on` (case-insensitive). Anything else means the container is not managed.      |
-| `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 entries, each ≤ 31 bytes. No `*.` wildcards (see below). |
+| `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated names; `*.example.com` matches `example.com` and every name under it. Max 16 entries, each ≤ 31 bytes. |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
 | `blocky.allowed-cidrs`           | Destination allow-list: comma-separated IPv4 addresses (a /32) or CIDR ranges. Any flow to them passes, whatever the port or SNI. Max 64. |
+| `blocky.denied-https-domains`    | SNI deny-list, same syntax as `allowed-https-domains`. Max 16.                                                               |
+| `blocky.denied-ports`            | Destination ports dropped (tcp and udp), whatever the allow rules say. Max 16.                                               |
+| `blocky.denied-cidrs`            | IPv4 addresses or ranges dropped, whatever the allow rules say. Max 64.                                                      |
 | `blocky.ignore`                  | With `BLOCKY_SCOPE=all` or `selected`, don't observe this container. Never exempts it from a policy.                         |
 | `blocky.observe`                 | With `BLOCKY_SCOPE=selected`, observe this container (never blocked or paused). Not a policy: it doesn't enroll it.          |
 
@@ -149,7 +152,7 @@ alone are legacy mode without names: DNS to the resolvers and the listed
 ranges pass, nothing else (not even tcp/443). Ranges must have zero host bits
 (`10.0.0.0/8`, not `10.0.0.1/8`); `0.0.0.0/0` is refused, since allowing
 everything is what no policy does; IPv6 is refused until IPv6 is filtered.
-There is no `except`: carve a hole by listing the smaller ranges instead.
+To carve a hole in an allowed range, deny the smaller range (`denied-cidrs`).
 
 In legacy mode, port 53 is allowed only to the container's own DNS servers,
 read from its `/etc/resolv.conf` when blocky first sees it and remembered in
@@ -166,11 +169,23 @@ For any container under one of the policy modes above, the tap emits one
 event per **new** outbound flow. Subsequent packets of an established flow
 are short-circuited by the connection-tracking map and don't re-emit.
 
-> Wildcard entries (`*.example.com`) are rejected in every source, Docker
-> labels included: the kernel-side suffix matcher is a no-op pending a
-> hash-based rewrite (see [Roadmap](#roadmap)). A label with one is invalid
-> (the error is shown on the Rules page and in the API), so the container
-> falls back to a valid policy from another source or is quarantined.
+### Deny rules and wildcards
+
+The `denied-*` lists drop what they match before any allow rule is looked
+at, whatever the prefix length or wildcard: `allowed-https-domains:
+*.github.com` with `denied-https-domains: gist.github.com` allows
+`api.github.com` and drops `gist.github.com` (reason `sni-denied`). Deny rules
+are enforced on observe policies too, and a policy with only deny rules
+observes everything else. A denied port or range drops the flow on any port
+or protocol (`port-denied`, `cidr-denied`), DNS to the resolvers included.
+
+Names are matched on the TLS SNI only, so a denied name is enforced on
+tcp/443 flows that carry one; a flow without a ClientHello the kernel can
+read keeps the verdict of the port and CIDR rules. A wildcard `*.example.com`
+matches the apex and any name ending in `.example.com`, never
+`badexample.com`. SNIs longer than 31 bytes are matched by their last 32
+bytes: suffix rules (allow and deny) still apply to them, exact names never
+match, and the flow shows the name as `…` plus that tail.
 
 ## Policy sources
 
@@ -186,11 +201,11 @@ come from:
 | REST API      | `/api/v1/policies` (see [HTTP API](#http-api)); stored in `$BLOCKY_DATA_DIR/api-policies.json` | yes, unless `BLOCKY_LOCK_API_OBJECTS` is on |
 | Dashboard     | Rules page; stored in `$BLOCKY_DATA_DIR/ui-policies.json`           | yes                       |
 
-Policies are allow-lists: the Rules page form has the three allow lists and
-a default action, **deny** everything not allowed (enforce) or **allow**
-everything and report what would be denied (`observe`). There are no deny
-entries: to deny a destination, leave it off the allow lists or, to deny part of a
-range, replace the range with smaller ranges that leave that part out. A policy with no allow entries only observes.
+The Rules page form has the three allow lists, the three deny lists and a
+default action: **deny** everything not allowed (enforce) or **allow**
+everything not denied and report what the allow lists would block
+(`observe`). A policy with no allow entries only observes, but still drops what
+it denies.
 
 ```yaml
 containers:
@@ -198,6 +213,7 @@ containers:
     allowed-https-domains: [www.google.com]
     allowed-ports: [53, 443]
     allowed-cidrs: [10.0.0.0/8, 192.168.1.10]
+    denied-cidrs: [10.0.5.0/24]
   - container: scraper   # no rules: observe-only
   - container: api
     allowed-https-domains: [api.github.com]
@@ -224,7 +240,7 @@ flow without an SNI included), and both the queried name and port 53 for DNS.
 Allowing an IP adds it as a /32 CIDR rule, for every port; flows with a name
 get no IP control, since a name rule covers every IP the name resolves to. The control shows whether the
 container's policy allows it (`allowed`, `blocked`, `would block` in observe
-mode, `no rules`); **+** adds it to the allow-list and **−** removes it, as a
+mode, `denied`, `no rules`); **+** allows it and **−** blocks it, as a
 dashboard edit (`ui`) through the same rules as the Rules page:
 
 - A container with no policy gets a new dashboard policy in observe mode, as
@@ -232,8 +248,12 @@ dashboard edit (`ui`) through the same rules as the Rules page:
   starts blocking the others. Switch to enforce on the Rules page.
 - Allowing a name on a policy with a port list also adds 443. Ports can't be
   added to a DNS+HTTPS (domains-only) policy here, since a port list must name
-  53 and 443 too; removing the last rule of an enforced policy, or something
-  allowed by a broader rule (a port, a wider CIDR range), is refused.
+  53 and 443 too. Allowing something denied removes its deny entry first;
+  one denied only by a broader entry (a wildcard, a range, its port) is
+  refused.
+- Blocking removes the destination from the allow-list when the enforced
+  policy then drops it; otherwise (observe mode, or allowed by a broader rule)
+  it adds a deny entry: the name, the address as a /32, or the port.
 - Policies from labels, the YAML file, or locked API policies show disabled
   controls saying where to change them; no shadowed dashboard policy is created.
 - Changing an enforced policy asks for confirmation, since it cuts the
@@ -243,7 +263,7 @@ dashboard edit (`ui`) through the same rules as the Rules page:
   the table, so a button never moves under the cursor.
 
 The YAML file and the dashboard are validated as a whole: an invalid entry
-(bad hostname or port, duplicate name, or a `*.` wildcard) rejects the edit and the previous policies stay
+(bad hostname or port, duplicate name, or a malformed `*.` wildcard) rejects the edit and the previous policies stay
 in force. An invalid file at startup stops the daemon.
 Write the YAML file atomically (write a temporary file, then `mv` it over the
 old one): blocky may read it mid-write. A file with neither a `containers:`
@@ -570,13 +590,12 @@ The Go module is named `blocky`. To vendor it under your own path, update
 
 Out of scope today, possibly later:
 
-- BPF suffix matching (currently a no-op; planned rewrite using fnv1a
-  hashes of dot-anchored tails to fit the verifier budget).
 - IPv6 rules (IPv6 is dropped under a policy today).
 - HTTP (port 80) Host-header inspection.
 - DNS proxy / IP learning for arbitrary FQDNs (Cilium-style).
 - Multi-host mode.
-- Hostnames longer than 31 bytes (constrained by the BPF stack-buffer cap).
+- Exact matching of hostnames longer than 31 bytes (only their tail is
+  matched today).
 
 ## License
 

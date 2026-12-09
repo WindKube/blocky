@@ -15,16 +15,19 @@ import (
 )
 
 type policy struct {
-	Name       string   `json:"name"`
-	Domains    []string `json:"allowed_https_domains"`
-	Ports      []int    `json:"allowed_ports"`
-	CIDRs      []string `json:"allowed_cidrs"`
-	Observe    bool     `json:"observe"`
-	Origin     string   `json:"origin"`
-	Active     bool     `json:"active"`
-	ShadowedBy string   `json:"shadowed_by"`
-	ReadOnly   bool     `json:"read_only"`
-	Locked     bool     `json:"locked"`
+	Name          string   `json:"name"`
+	Domains       []string `json:"allowed_https_domains"`
+	Ports         []int    `json:"allowed_ports"`
+	CIDRs         []string `json:"allowed_cidrs"`
+	DeniedDomains []string `json:"denied_https_domains"`
+	DeniedPorts   []int    `json:"denied_ports"`
+	DeniedCIDRs   []string `json:"denied_cidrs"`
+	Observe       bool     `json:"observe"`
+	Origin        string   `json:"origin"`
+	Active        bool     `json:"active"`
+	ShadowedBy    string   `json:"shadowed_by"`
+	ReadOnly      bool     `json:"read_only"`
+	Locked        bool     `json:"locked"`
 }
 
 func getPolicy(t *testing.T, d *helpers.Daemon, path string) policy {
@@ -138,7 +141,7 @@ func TestConfigSources(t *testing.T) {
 
 		wantFormError(t, d, "/rules", url.Values{"name": {uiC.Name}})
 		wantFormError(t, d, "/rules/"+uiC.Name, url.Values{"ports": {"http"}})
-		wantFormError(t, d, "/rules/"+uiC.Name, url.Values{"domains": {"*.allowed.test"}})
+		wantFormError(t, d, "/rules/"+uiC.Name, url.Values{"domains": {"*.*.allowed.test"}})
 		wantFormOK(t, d, "/rules/"+uiC.Name, url.Values{"ports": {"8080"}})
 		d.WaitContainer(t, uiC.Name, ports(8080))
 		expect(t, "edited policy", uiC.HTTP(t), true)

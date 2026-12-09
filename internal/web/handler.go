@@ -283,19 +283,30 @@ func sameOrigin(cop *http.CrossOriginProtection) gin.HandlerFunc {
 	}
 }
 
-// ruleFromForm reads domains, ports and CIDRs as comma/whitespace-separated
+// ruleFromForm reads the allowed and denied domains, ports and CIDRs as comma/whitespace-separated
 // lists.
 func ruleFromForm(c *gin.Context, name string) (configsrc.Object, error) {
 	o := configsrc.Object{Name: strings.TrimSpace(name), Domains: splitList(c.PostForm("domains")),
-		CIDRs: splitList(c.PostForm("cidrs")), Observe: c.PostForm("observe") == "true"}
-	for _, p := range splitList(c.PostForm("ports")) {
+		CIDRs: splitList(c.PostForm("cidrs")), DeniedDomains: splitList(c.PostForm("denied_domains")),
+		DeniedCIDRs: splitList(c.PostForm("denied_cidrs")), Observe: c.PostForm("observe") == "true"}
+	var err error
+	if o.Ports, err = formPorts(c.PostForm("ports")); err != nil {
+		return o, err
+	}
+	o.DeniedPorts, err = formPorts(c.PostForm("denied_ports"))
+	return o, err
+}
+
+func formPorts(s string) ([]int, error) {
+	var out []int
+	for _, p := range splitList(s) {
 		n, err := strconv.Atoi(p)
 		if err != nil {
-			return o, fmt.Errorf("%w: port %q is not a number", configsrc.ErrInvalid, p)
+			return nil, fmt.Errorf("%w: port %q is not a number", configsrc.ErrInvalid, p)
 		}
-		o.Ports = append(o.Ports, n)
+		out = append(out, n)
 	}
-	return o, nil
+	return out, nil
 }
 
 func splitList(s string) []string {

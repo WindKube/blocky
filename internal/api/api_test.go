@@ -166,7 +166,7 @@ func TestPolicyCRUD(t *testing.T) {
 		{"POST", "/api/v1/policies", `{"name":"cache","allowed_ports":[6379]}`, 201},
 		{"PUT", "/api/v1/policies/db", `{"allowed_ports":[1]}`, 409},
 		{"DELETE", "/api/v1/policies/db", "", 409},
-		{"PUT", "/api/v1/policies/web", `{"allowed_https_domains":["*.google.com"]}`, 422},
+		{"PUT", "/api/v1/policies/web", `{"allowed_https_domains":["*.*.google.com"]}`, 422},
 		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[70000]}`, 422},
 		{"PUT", "/api/v1/policies/web", `{"unknown":1}`, 422},
 		{"PUT", "/api/v1/policies/bad%20name", `{}`, 422},
@@ -502,18 +502,23 @@ func TestDashboardPolicyRoundTrip(t *testing.T) {
 		return page[start : start+strings.Index(page[start:], "</form>")]
 	}
 
-	if q := post("/rules", url.Values{"name": {"web"}, "domains": {"api.example.com"},
-		"ports": {"53, 443"}, "cidrs": {"10.0.0.0/8, 192.168.1.10"}, "observe": {"false"}}); q.Get("ok") == "" {
+	if q := post("/rules", url.Values{"name": {"web"}, "domains": {"api.example.com, *.github.com"},
+		"ports": {"53, 443"}, "cidrs": {"10.0.0.0/8, 192.168.1.10"}, "observe": {"false"},
+		"denied_domains": {"gist.github.com"}, "denied_ports": {"25"}, "denied_cidrs": {"10.0.0.0/24"}}); q.Get("ok") == "" {
 		t.Fatalf("create: %v", q)
 	}
 	p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", ""))
-	if p.Origin != "ui" || p.Observe || !slices.Equal(p.AllowedHTTPSDomains, []string{"api.example.com"}) ||
-		!slices.Equal(p.AllowedPorts, []int{53, 443}) || !slices.Equal(p.AllowedCIDRs, []string{"10.0.0.0/8", "192.168.1.10"}) {
+	if p.Origin != "ui" || p.Observe || !slices.Equal(p.AllowedHTTPSDomains, []string{"api.example.com", "*.github.com"}) ||
+		!slices.Equal(p.AllowedPorts, []int{53, 443}) || !slices.Equal(p.AllowedCIDRs, []string{"10.0.0.0/8", "192.168.1.10"}) ||
+		!slices.Equal(p.DeniedHTTPSDomains, []string{"gist.github.com"}) || !slices.Equal(p.DeniedPorts, []int{25}) ||
+		!slices.Equal(p.DeniedCIDRs, []string{"10.0.0.0/24"}) {
 		t.Fatalf("API sees %+v", p)
 	}
 	form := editForm()
-	for _, want := range []string{`value="api.example.com"`, `value="53, 443"`, `value="10.0.0.0/8, 192.168.1.10"`,
-		`value="false" checked`, "Allow HTTPS domains", "Allow ports", "Allow IPs and CIDRs", "Default action"} {
+	for _, want := range []string{`value="api.example.com, *.github.com"`, `value="53, 443"`, `value="10.0.0.0/8, 192.168.1.10"`,
+		`value="gist.github.com"`, `value="25"`, `value="10.0.0.0/24"`,
+		`value="false" checked`, "Allow HTTPS domains", "Allow ports", "Allow IPs and CIDRs", "Deny HTTPS domains", "Deny ports",
+		"Deny IPs and CIDRs", "Default action"} {
 		if !strings.Contains(form, want) {
 			t.Errorf("edit form missing %q", want)
 		}
@@ -522,11 +527,18 @@ func TestDashboardPolicyRoundTrip(t *testing.T) {
 		t.Error("rules page does not show the deny default")
 	}
 
-	if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_https_domains":["api.example.com"],"observe":true}`); w.Code != 200 {
+	if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_https_domains":["api.example.com"],"observe":true,"denied_ports":[22]}`); w.Code != 200 {
 		t.Fatalf("API update: %d %s", w.Code, w.Body)
 	}
-	if form := editForm(); !strings.Contains(form, `value="true" checked`) || strings.Contains(form, `value="false" checked`) {
-		t.Errorf("observe from the API not shown as the default action: %s", form)
+	if form := editForm(); !strings.Contains(form, `value="true" checked`) || strings.Contains(form, `value="false" checked`) ||
+		!strings.Contains(form, `name="denied_ports" value="22"`) || !strings.Contains(form, `name="denied_domains" value=""`) {
+		t.Errorf("API edit not shown in the form: %s", form)
+	}
+	if w := s.do("PUT", "/api/v1/policies/web", `{"denied_cidrs":["0.0.0.0/0"]}`); w.Code != 422 {
+		t.Errorf("deny /0: %d %s", w.Code, w.Body)
+	}
+	if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_https_domains":["api.example.com"],"observe":true}`); w.Code != 200 {
+		t.Fatalf("API update: %d %s", w.Code, w.Body)
 	}
 
 	if q := post("/rules/web", url.Values{"domains": {"api.example.com"}, "observe": {"false"}}); q.Get("ok") == "" {

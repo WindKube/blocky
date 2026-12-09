@@ -6,6 +6,7 @@ package configsrc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,8 +47,13 @@ type Object struct {
 	Domains []string `json:"allowed_https_domains,omitempty" yaml:"allowed-https-domains"`
 	Ports   []int    `json:"allowed_ports,omitempty" yaml:"allowed-ports"`
 	CIDRs   []string `json:"allowed_cidrs,omitempty" yaml:"allowed-cidrs"`
-	// Observe keeps the rules from being enforced: every flow is allowed and
-	// the dashboard shows which ones the rules would block.
+	// Denied entries beat every allowed one, in observe mode too.
+	DeniedDomains []string `json:"denied_https_domains,omitempty" yaml:"denied-https-domains"`
+	DeniedPorts   []int    `json:"denied_ports,omitempty" yaml:"denied-ports"`
+	DeniedCIDRs   []string `json:"denied_cidrs,omitempty" yaml:"denied-cidrs"`
+	// Observe keeps the allow rules from being enforced: every flow that no
+	// deny rule matches is allowed and the dashboard shows which ones the
+	// allow rules would block.
 	Observe bool   `json:"observe,omitempty" yaml:"observe"`
 	Origin  Origin `json:"origin" yaml:"-"`
 	// Ref locates the object inside its source: a file path or a container ID.
@@ -57,7 +63,8 @@ type Object struct {
 }
 
 // Policy compiles the object with the same rules the Docker labels use. An
-// object with no rules is observe-only, as is one with Observe.
+// object with no allow rules is observe-only, as is one with Observe; its
+// deny rules are enforced either way.
 func (o Object) Policy(maxRules int) (types.Policy, error) {
 	if o.Error != "" {
 		return types.Policy{}, errors.New(o.Error)
@@ -66,26 +73,34 @@ func (o Object) Policy(maxRules int) (types.Policy, error) {
 	if err != nil {
 		return types.Policy{}, err
 	}
-	if len(p.Suffix) > 0 {
-		return types.Policy{}, ErrWildcard
+	deny, err := policy.ParseDomains(strings.Join(o.DeniedDomains, ","), maxRules)
+	if err != nil {
+		return types.Policy{}, fmt.Errorf("denied: %w", err)
 	}
-	ports := make([]string, len(o.Ports))
-	for i, n := range o.Ports {
-		ports[i] = strconv.Itoa(n)
-	}
-	if p.Ports, err = policy.ParsePorts(strings.Join(ports, ",")); err != nil {
+	p.DenyExact, p.DenySuffix = deny.Exact, deny.Suffix
+	if p.Ports, err = parsePorts(o.Ports); err != nil {
 		return types.Policy{}, err
+	}
+	if p.DenyPorts, err = parsePorts(o.DeniedPorts); err != nil {
+		return types.Policy{}, fmt.Errorf("denied: %w", err)
 	}
 	if p.CIDRs, err = policy.ParseCIDRs(o.CIDRs); err != nil {
 		return types.Policy{}, err
+	}
+	if p.DenyCIDRs, err = policy.ParseCIDRs(o.DeniedCIDRs); err != nil {
+		return types.Policy{}, fmt.Errorf("denied: %w", err)
 	}
 	p.Observe = o.Observe || !p.HasRules()
 	return p, nil
 }
 
-// ErrWildcard rejects *.example.com entries: the kernel suffix matcher is a
-// no-op, so they would silently never match.
-var ErrWildcard = errors.New("wildcard entries (*.example.com) are not enforced by the datapath yet; list exact names")
+func parsePorts(ns []int) ([]uint16, error) {
+	ports := make([]string, len(ns))
+	for i, n := range ns {
+		ports[i] = strconv.Itoa(n)
+	}
+	return policy.ParsePorts(strings.Join(ports, ","))
+}
 
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 

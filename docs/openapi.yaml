@@ -85,7 +85,7 @@ components:
             - array
             - "null"
         allowed_https_domains:
-          description: "Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering."
+          description: "TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering."
           examples:
             - - www.google.com
           items:
@@ -103,12 +103,40 @@ components:
           type:
             - array
             - "null"
+        denied_cidrs:
+          description: IPv4 addresses or CIDR ranges denied, whatever the other rules allow.
+          examples:
+            - - 10.0.0.0/24
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_https_domains:
+          description: TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too.
+          examples:
+            - - gist.github.com
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_ports:
+          description: Destination ports denied (tcp and udp), whatever the other rules allow.
+          items:
+            format: int64
+            maximum: 65535
+            minimum: 1
+            type: integer
+          type:
+            - array
+            - "null"
         name:
           description: Container name
           pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
           type: string
         observe:
-          description: Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only.
+          description: Emit the flows the allow rules would drop instead of dropping them; deny rules still drop. A policy with no allow rules is always observe-only.
           type: boolean
       required:
         - name
@@ -637,6 +665,33 @@ components:
           type:
             - array
             - "null"
+        deny_cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        deny_exact:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        deny_ports:
+          items:
+            format: int32
+            maximum: 65535
+            minimum: 0
+            type: integer
+          type:
+            - array
+            - "null"
+        deny_suffix:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         exact:
           items:
             type: string
@@ -708,6 +763,25 @@ components:
           type:
             - array
             - "null"
+        denied_cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_https_domains:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_ports:
+          items:
+            format: int64
+            type: integer
+          type:
+            - array
+            - "null"
         error:
           description: Why the policy cannot be applied (only Docker labels can hold an invalid policy).
           type: string
@@ -718,7 +792,7 @@ components:
           description: Container name; the policy's stable ID.
           type: string
         observe:
-          description: "The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."
+          description: "The allow rules are not enforced: every flow no deny rule drops is allowed and emitted. Policies with no allow rules behave this way whatever this says."
           type: boolean
         origin:
           description: "Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."
@@ -745,6 +819,9 @@ components:
         - allowed_https_domains
         - allowed_ports
         - allowed_cidrs
+        - denied_https_domains
+        - denied_ports
+        - denied_cidrs
         - observe
         - origin
         - active
@@ -771,7 +848,7 @@ components:
             - array
             - "null"
         allowed_https_domains:
-          description: "Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering."
+          description: "TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering."
           examples:
             - - www.google.com
           items:
@@ -789,8 +866,36 @@ components:
           type:
             - array
             - "null"
+        denied_cidrs:
+          description: IPv4 addresses or CIDR ranges denied, whatever the other rules allow.
+          examples:
+            - - 10.0.0.0/24
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_https_domains:
+          description: TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too.
+          examples:
+            - - gist.github.com
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        denied_ports:
+          description: Destination ports denied (tcp and udp), whatever the other rules allow.
+          items:
+            format: int64
+            maximum: 65535
+            minimum: 1
+            type: integer
+          type:
+            - array
+            - "null"
         observe:
-          description: Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only.
+          description: Emit the flows the allow rules would drop instead of dropping them; deny rules still drop. A policy with no allow rules is always observe-only.
           type: boolean
       type: object
     PortStat:

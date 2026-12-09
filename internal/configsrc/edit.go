@@ -54,28 +54,31 @@ func (t Target) String() string {
 // CIDR is the rule an IP target adds: the address as a /32.
 func (t Target) CIDR() string { return netip.PrefixFrom(t.IP, 32).String() }
 
-// Errors returned by Allow and Block.
+// Errors returned by Allow.
 var (
 	ErrModeChange = errors.New("this policy has no port list (DNS, HTTPS by name and CIDRs only); a port list must also name 53 and 443, so add ports on the Rules page")
-	ErrLastRule   = errors.New("removing the last rule would make the policy observe-only and allow everything; delete the policy on the Rules page instead")
-	ErrNotListed  = errors.New("allowed by a broader rule (a port, a CIDR range, or DNS to the container's resolvers), not by this entry; narrow the policy on the Rules page")
-	ErrNoRules    = errors.New("nothing is enforced yet, so there is nothing to remove; allow what the container needs, then switch the policy to enforce on the Rules page")
+	ErrDenied     = errors.New("denied by a broader deny rule (a wildcard name, a CIDR range or a port); change it on the Rules page")
 )
 
-// HasRules reports whether the object lists any domain, port or CIDR.
+// HasRules reports whether the object allows any domain, port or CIDR.
 func (o Object) HasRules() bool { return len(o.Domains)+len(o.Ports)+len(o.CIDRs) > 0 }
 
-// Enforced reports whether the object's rules drop traffic.
+// HasDeny reports whether the object denies any domain, port or CIDR.
+func (o Object) HasDeny() bool { return len(o.DeniedDomains)+len(o.DeniedPorts)+len(o.DeniedCIDRs) > 0 }
+
+// Enforced reports whether the object's allow rules drop traffic.
 func (o Object) Enforced() bool { return o.HasRules() && !o.Observe }
 
 // SameRules reports whether o and p compile to the same policy inputs.
 func (o Object) SameRules(p Object) bool {
 	return o.Observe == p.Observe && slices.Equal(o.Domains, p.Domains) && slices.Equal(o.Ports, p.Ports) &&
-		slices.Equal(o.CIDRs, p.CIDRs)
+		slices.Equal(o.CIDRs, p.CIDRs) && slices.Equal(o.DeniedDomains, p.DeniedDomains) &&
+		slices.Equal(o.DeniedPorts, p.DeniedPorts) && slices.Equal(o.DeniedCIDRs, p.DeniedCIDRs)
 }
 
-// Lists reports whether t is on the object's allow-list. An IP target is
-// listed only as its own /32, not by a wider range.
+// Lists reports whether t is on the object's allow-list as its own entry. An
+// IP target is listed only as its own /32, not by a wider range, and a
+// domain only by its exact name, not by a wildcard.
 func (o Object) Lists(t Target) bool {
 	switch {
 	case t.Domain != "":
@@ -84,6 +87,20 @@ func (o Object) Lists(t Target) bool {
 		return slices.ContainsFunc(o.CIDRs, func(c string) bool { return sameCIDR(c, t.CIDR()) })
 	}
 	return slices.Contains(o.Ports, t.Port)
+}
+
+// nameMatches mirrors the datapath: "*.example.com" matches example.com and
+// every name under it.
+func nameMatches(rule, host string) bool {
+	rule, host = strings.ToLower(strings.TrimSpace(rule)), strings.ToLower(host)
+	if base, ok := strings.CutPrefix(rule, "*."); ok {
+		return host == base || strings.HasSuffix(host, "."+base)
+	}
+	return rule == host
+}
+
+func anyName(rules []string, host string) bool {
+	return slices.ContainsFunc(rules, func(r string) bool { return nameMatches(r, host) })
 }
 
 // prefix reads a CIDR rule as Object.Policy does: a bare address is a /32.
@@ -101,49 +118,85 @@ func sameCIDR(a, b string) bool {
 	return ok1 && ok2 && pa == pb
 }
 
-// inCIDRs reports whether ip is inside one of the object's CIDR rules.
-func (o Object) inCIDRs(ip netip.Addr) bool {
-	return slices.ContainsFunc(o.CIDRs, func(c string) bool {
+func inCIDRs(cidrs []string, ip netip.Addr) bool {
+	return slices.ContainsFunc(cidrs, func(c string) bool {
 		p, ok := prefix(c)
 		return ok && p.Contains(ip)
 	})
 }
 
+// Denies reports whether a deny rule drops a new flow to t, in any mode. A
+// domain target is HTTPS to that name.
+func (o Object) Denies(t Target) bool {
+	switch {
+	case t.Domain != "":
+		return anyName(o.DeniedDomains, t.Domain) || slices.Contains(o.DeniedPorts, 443)
+	case t.IP.IsValid() && inCIDRs(o.DeniedCIDRs, t.IP):
+		return true
+	}
+	return slices.Contains(o.DeniedPorts, t.Port)
+}
+
 // Passes reports whether the rules let a new flow to t through, mirroring
-// blocky_egress: a CIDR rule allows any flow to its range, otherwise the
-// port list (or, without one, DNS and HTTPS by name) decides. DNS in
-// DNS+HTTPS mode is counted as passing: it is checked against the
-// container's resolvers, which the object does not hold.
+// blocky_egress: a deny rule drops it, a CIDR rule allows any flow to its
+// range, otherwise the port list (or, without one, DNS and HTTPS by name)
+// decides. DNS in DNS+HTTPS mode is counted as passing: it is checked
+// against the container's resolvers, which the object does not hold.
 func (o Object) Passes(t Target) bool {
 	switch {
+	case o.Denies(t):
+		return false
 	case !o.HasRules():
 		return true
-	case t.IP.IsValid() && o.inCIDRs(t.IP):
+	case t.IP.IsValid() && inCIDRs(o.CIDRs, t.IP):
 		return true
 	}
 	return o.passesRules(t)
 }
 
-// passesRules is Passes without the CIDR rules.
+// passesRules is Passes without the CIDR and deny rules.
 func (o Object) passesRules(t Target) bool {
 	switch {
 	case len(o.Ports) > 0 && t.Domain != "":
-		return slices.Contains(o.Ports, 443) && (len(o.Domains) == 0 || o.Lists(t))
+		return slices.Contains(o.Ports, 443) && (len(o.Domains) == 0 || anyName(o.Domains, t.Domain))
 	case len(o.Ports) > 0 && t.IP.IsValid() && t.Proto == "tcp" && t.Port == 443 && len(o.Domains) > 0:
 		return false // a flow without a name: the SNI check drops it
 	case len(o.Ports) > 0:
 		return slices.Contains(o.Ports, t.Port)
 	case t.Domain != "":
-		return o.Lists(t)
+		return anyName(o.Domains, t.Domain)
 	}
 	return t.Port == 53
 }
 
-// Allow returns the object with t added. A domain also needs 443 on a port
-// list; an IP is added as a /32. An object with no rules becomes an
-// observe-mode one: allowing one destination never starts blocking the
-// others.
+// undeny returns the object without t's own deny entry.
+func (o Object) undeny(t Target) Object {
+	switch {
+	case t.Domain != "":
+		o.DeniedDomains = slices.DeleteFunc(slices.Clone(o.DeniedDomains), func(d string) bool { return strings.EqualFold(d, t.Domain) })
+	case t.IP.IsValid():
+		o.DeniedCIDRs = slices.DeleteFunc(slices.Clone(o.DeniedCIDRs), func(c string) bool { return sameCIDR(c, t.CIDR()) })
+	default:
+		o.DeniedPorts = slices.DeleteFunc(slices.Clone(o.DeniedPorts), func(p int) bool { return p == t.Port })
+	}
+	return o
+}
+
+// Allow returns the object with t allowed: its own deny entry is removed,
+// and t is added to the allow-list unless that already lets it through. A
+// domain also needs 443 on a port list; an IP is added as a /32. An object
+// with no rules becomes an observe-mode one: allowing one destination never
+// starts blocking the others. A broader deny rule can't be lifted here.
 func (o Object) Allow(t Target) (Object, error) {
+	if o.Denies(t) {
+		o = o.undeny(t)
+		if o.Denies(t) {
+			return o, ErrDenied
+		}
+		if o.Passes(t) {
+			return o, nil
+		}
+	}
 	if !o.HasRules() {
 		o.Observe = true
 	} else if o.Passes(t) {
@@ -167,34 +220,46 @@ func (o Object) Allow(t Target) (Object, error) {
 	return o, nil
 }
 
-// Block returns the object with t removed. Removing the last domain also
-// removes 443, which would otherwise pass any SNI. An IP is removed as its
-// /32, and only if its port does not let the flow through anyway. An
-// enforced object is never emptied, since no rules means allow everything.
+// Block returns the object with t blocked. On an enforced object an allow
+// entry of its own is removed when that is enough (removing the last domain
+// also removes 443, which would otherwise pass any SNI); otherwise, and in
+// observe mode, t gets a deny entry: a domain by name, an IP as a /32 (every
+// port), a port for every destination.
 func (o Object) Block(t Target) (Object, error) {
 	switch {
-	case !o.HasRules():
-		return o, ErrNoRules
-	case !o.Passes(t):
+	case o.Denies(t):
 		return o, nil
-	case !o.Lists(t), t.IP.IsValid() && o.passesRules(t):
-		return o, ErrNotListed
+	case o.Enforced() && !o.Passes(t):
+		return o, nil
+	case o.Enforced() && o.Lists(t):
+		if next := o.unlist(t); next.HasRules() && !next.Passes(t) {
+			return next, nil
+		}
 	}
+	switch {
+	case t.Domain != "":
+		o.DeniedDomains = append(slices.Clone(o.DeniedDomains), t.Domain)
+	case t.IP.IsValid():
+		o.DeniedCIDRs = append(slices.Clone(o.DeniedCIDRs), t.CIDR())
+	default:
+		o.DeniedPorts = append(slices.Clone(o.DeniedPorts), t.Port)
+	}
+	return o, nil
+}
+
+// unlist returns the object without t's own allow entry.
+func (o Object) unlist(t Target) Object {
 	switch {
 	case t.IP.IsValid():
 		o.CIDRs = slices.DeleteFunc(slices.Clone(o.CIDRs), func(c string) bool { return sameCIDR(c, t.CIDR()) })
-		t = Target{}
+		return o
 	case t.Domain != "":
 		o.Domains = slices.DeleteFunc(slices.Clone(o.Domains), func(d string) bool { return strings.EqualFold(d, t.Domain) })
-		if len(o.Domains) == 0 {
-			t = Target{Port: 443}
+		if len(o.Domains) > 0 {
+			return o
 		}
+		t = Target{Port: 443}
 	}
-	if t.Port != 0 {
-		o.Ports = slices.DeleteFunc(slices.Clone(o.Ports), func(p int) bool { return p == t.Port })
-	}
-	if !o.Observe && !o.HasRules() {
-		return o, ErrLastRule
-	}
-	return o, nil
+	o.Ports = slices.DeleteFunc(slices.Clone(o.Ports), func(p int) bool { return p == t.Port })
+	return o
 }

@@ -135,14 +135,19 @@ func (m *Manager) restoreGens() error {
 	it := m.objs.PolicyMeta.Iterate()
 	for it.Next(&ifindex, &meta) {
 		live[ifindex] = generation{gen: meta.Gen, exact: int(meta.N_exact), suffix: int(meta.N_suffix),
-			exactNames: make([]string, meta.N_exact), suffixNames: make([]string, meta.N_suffix), meta: meta}
+			denyExact: int(meta.N_denyExact), denySuffix: int(meta.N_denySuffix),
+			exactNames: make([]string, meta.N_exact), suffixNames: make([]string, meta.N_suffix),
+			denyExactNames: make([]string, meta.N_denyExact), denySuffixNames: make([]string, meta.N_denySuffix),
+			meta: meta}
 		owner[meta.Gen] = ifindex
 		maxGen = max(maxGen, meta.Gen)
 	}
 	if err := it.Err(); err != nil {
 		return err
 	}
+	// gen may carry genDeny: deny rules belong to the same policy.
 	update := func(gen uint32, f func(*generation)) bool {
+		gen &^= genDeny
 		maxGen = max(maxGen, gen)
 		ifx, ok := owner[gen]
 		if ok {
@@ -161,8 +166,14 @@ func (m *Manager) restoreGens() error {
 		for it.Next(&rk, &rv) {
 			name := ruleName(rv)
 			if !update(rk.Gen, func(g *generation) {
+				deny := rk.Gen&genDeny != 0
 				names := g.exactNames
-				if i == 1 {
+				switch {
+				case i == 0 && deny:
+					names = g.denyExactNames
+				case i == 1 && deny:
+					names = g.denySuffixNames
+				case i == 1:
 					names = g.suffixNames
 				}
 				if int(rk.Idx) < len(names) {
@@ -181,7 +192,13 @@ func (m *Manager) restoreGens() error {
 	var one uint8
 	it = m.objs.PolicyPorts.Iterate()
 	for it.Next(&pk, &one) {
-		if !update(pk.Gen, func(g *generation) { g.ports = append(g.ports, pk.Port) }) {
+		if !update(pk.Gen, func(g *generation) {
+			if pk.Gen&genDeny != 0 {
+				g.denyPorts = append(g.denyPorts, pk.Port)
+			} else {
+				g.ports = append(g.ports, pk.Port)
+			}
+		}) {
 			k := pk
 			stale = append(stale, mapKey{m.objs.PolicyPorts, &k})
 		}
@@ -214,7 +231,13 @@ func (m *Manager) restoreGens() error {
 	var lk blockyBPFCidrKeyT
 	it = m.objs.PolicyCidrs.Iterate()
 	for it.Next(&lk, &one) {
-		if !update(lk.Gen, func(g *generation) { g.cidrs = append(g.cidrs, lk) }) {
+		if !update(lk.Gen, func(g *generation) {
+			if lk.Gen&genDeny != 0 {
+				g.denyCIDRs = append(g.denyCIDRs, lk)
+			} else {
+				g.cidrs = append(g.cidrs, lk)
+			}
+		}) {
 			k := lk
 			stale = append(stale, mapKey{m.objs.PolicyCidrs, &k})
 		}

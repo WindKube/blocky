@@ -18,6 +18,13 @@ import (
 // (udp/53) — userspace surfaces both as FlowEvent.Name.
 const nameProbeBytes = 32
 
+// sniTrunc and sniLenMask mirror SNI_TRUNC and SNI_LEN_MASK: a flow event's
+// name is the tail of a longer SNI.
+const (
+	sniTrunc   = 0x80
+	sniLenMask = 0x3f
+)
+
 // Wire constants — must mirror the values emitted by blocky.c.
 const (
 	protoTCP uint8 = 6
@@ -40,6 +47,9 @@ const (
 	reasonIPv6Blocked      uint8 = 11
 	reasonDNSBlocked       uint8 = 12
 	reasonCIDRAllowed      uint8 = 13
+	reasonSNIDenied        uint8 = 14
+	reasonPortDenied       uint8 = 15
+	reasonCIDRDenied       uint8 = 16
 )
 
 // kernelFlowEvent mirrors struct flow_event_t in blocky.c.
@@ -227,11 +237,11 @@ func toFlowEvent(k *kernelFlowEvent) types.FlowEvent {
 		Reason:    reasonFromKernel(k.Reason),
 	}
 	if k.NameLen > 0 {
-		n := int(k.NameLen)
-		if n > nameProbeBytes {
-			n = nameProbeBytes
-		}
+		n := min(int(k.NameLen&sniLenMask), nameProbeBytes)
 		out.Name = string(k.Name[:n])
+		if k.NameLen&sniTrunc != 0 {
+			out.Name = types.TruncatedName + out.Name
+		}
 	}
 	return out
 }
@@ -301,6 +311,12 @@ func reasonFromKernel(r uint8) types.Reason {
 		return types.ReasonDNSBlocked
 	case reasonCIDRAllowed:
 		return types.ReasonCIDRAllowed
+	case reasonSNIDenied:
+		return types.ReasonSNIDenied
+	case reasonPortDenied:
+		return types.ReasonPortDenied
+	case reasonCIDRDenied:
+		return types.ReasonCIDRDenied
 	default:
 		return types.ReasonNoPolicy
 	}

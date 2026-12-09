@@ -30,9 +30,19 @@ func TestFromLabels(t *testing.T) {
 	if o.Error == "" {
 		t.Error("invalid ports label should set Error")
 	}
-	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-https-domains": "a.com,*.b.com"}))
-	if !strings.Contains(o.Error, "wildcard") {
-		t.Errorf("wildcard label: Error = %q", o.Error)
+	o, _ = FromLabels(labelled("c", "web", map[string]string{
+		"blocky.allowed-https-domains": "a.com,*.b.com",
+		"blocky.denied-https-domains":  "gist.b.com, *.evil.com",
+		"blocky.denied-ports":          "25",
+		"blocky.denied-cidrs":          "10.0.0.5",
+	}))
+	if o.Error != "" || !slices.Equal(o.Domains, []string{"a.com", "*.b.com"}) || !slices.Equal(o.DeniedDomains, []string{"gist.b.com", "*.evil.com"}) ||
+		!slices.Equal(o.DeniedPorts, []int{25}) || !slices.Equal(o.DeniedCIDRs, []string{"10.0.0.5/32"}) {
+		t.Errorf("wildcard and deny labels: %+v", o)
+	}
+	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.denied-ports": "smtp"}))
+	if !strings.Contains(o.Error, "blocky.denied-ports") {
+		t.Errorf("bad denied-ports label: Error = %q", o.Error)
 	}
 	o, _ = FromLabels(labelled("c", "web", map[string]string{"blocky.allowed-cidrs": "10.0.0.0/8, 1.2.3.4"}))
 	if o.Error != "" || !slices.Equal(o.CIDRs, []string{"10.0.0.0/8", "1.2.3.4/32"}) {

@@ -33,6 +33,9 @@ const (
 	ReasonIPv6Blocked      Reason = "ipv6-blocked"
 	ReasonDNSBlocked       Reason = "dns-blocked"
 	ReasonCIDRAllowed      Reason = "cidr-allowed"
+	ReasonSNIDenied        Reason = "sni-denied"
+	ReasonPortDenied       Reason = "port-denied"
+	ReasonCIDRDenied       Reason = "cidr-denied"
 )
 
 // Policy is the compiled allowlist for one container.
@@ -53,8 +56,13 @@ type Policy struct {
 	Ports  []uint16 `json:"ports,omitempty"`
 	// CIDRs are IPv4 prefixes ("10.0.0.0/8", "1.2.3.4/32") any flow to
 	// which is allowed, whatever the port or SNI.
-	CIDRs   []string `json:"cidrs,omitempty"`
-	Observe bool     `json:"observe,omitempty"`
+	CIDRs []string `json:"cidrs,omitempty"`
+	// Deny rules beat every allow rule and are enforced in observe mode too.
+	DenyExact  []string `json:"deny_exact,omitempty"`
+	DenySuffix []string `json:"deny_suffix,omitempty"`
+	DenyPorts  []uint16 `json:"deny_ports,omitempty"`
+	DenyCIDRs  []string `json:"deny_cidrs,omitempty"`
+	Observe    bool     `json:"observe,omitempty"`
 	// Resolvers are the IPv4 DNS servers the container may query when no
 	// port list is set. Filled in from the container's resolv.conf.
 	Resolvers []string `json:"resolvers,omitempty"`
@@ -73,7 +81,12 @@ func (p Policy) HasRules() bool {
 // policy: true when there's a rule list or when the container is in
 // observe-only mode.
 func (p Policy) IsActive() bool {
-	return p.HasRules() || p.Observe
+	return p.HasRules() || p.HasDeny() || p.Observe
+}
+
+// HasDeny reports whether the policy has any deny entries.
+func (p Policy) HasDeny() bool {
+	return len(p.DenyExact)+len(p.DenySuffix)+len(p.DenyPorts)+len(p.DenyCIDRs) > 0
 }
 
 // Container is the registry view of a managed container.
@@ -92,6 +105,10 @@ type Container struct {
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// TruncatedName prefixes a flow's name when the kernel only saw the tail of
+// a longer SNI.
+const TruncatedName = "…"
 
 // FlowEvent is one row in the live tap stream.
 //

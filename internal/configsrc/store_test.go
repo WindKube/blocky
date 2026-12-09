@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"blocky/internal/docker"
@@ -170,8 +172,9 @@ func TestStoreValidation(t *testing.T) {
 		{Name: "bad name"},
 		{Name: "web", Ports: []int{70000}},
 		{Name: "web", Domains: []string{"*.*.example.com"}},
-		{Name: "web", Domains: []string{"*.example.com"}},
 		{Name: "web", Domains: []string{"this-name-is-longer-than-31-bytes.example.com"}},
+		{Name: "web", DeniedDomains: []string{"*.*.example.com"}},
+		{Name: "web", DeniedPorts: []int{70000}},
 	} {
 		if err := s.Create(ctx, OriginUI, o); !errors.Is(err, ErrInvalid) {
 			t.Errorf("Create(%+v): err = %v, want ErrInvalid", o, err)
@@ -214,8 +217,19 @@ func TestObjectPolicy(t *testing.T) {
 	if len(p.Exact) != 1 || p.Exact[0] != "www.google.com" || len(p.Ports) != 2 || p.Observe {
 		t.Errorf("Policy() = %+v", p)
 	}
-	if _, err := (Object{Name: "web", Domains: []string{"*.github.com"}}).Policy(16); !errors.Is(err, ErrWildcard) {
-		t.Errorf("wildcard Policy() error = %v, want ErrWildcard", err)
+	p, err = Object{Name: "web", Domains: []string{"*.github.com"}, DeniedDomains: []string{"gist.github.com", "*.evil.com"},
+		DeniedPorts: []int{25}, DeniedCIDRs: []string{"10.0.0.5"}}.Policy(16)
+	if err != nil || !slices.Equal(p.Suffix, []string{"github.com"}) || !slices.Equal(p.DenyExact, []string{"gist.github.com"}) ||
+		!slices.Equal(p.DenySuffix, []string{"evil.com"}) || !slices.Equal(p.DenyPorts, []uint16{25}) ||
+		!slices.Equal(p.DenyCIDRs, []string{"10.0.0.5/32"}) || p.Observe {
+		t.Errorf("wildcard and deny Policy() = %+v, %v", p, err)
+	}
+	p, err = Object{Name: "web", DeniedDomains: []string{"evil.com"}}.Policy(16)
+	if err != nil || !p.Observe || !slices.Equal(p.DenyExact, []string{"evil.com"}) {
+		t.Errorf("deny-only object should observe and keep its denies, got %+v, %v", p, err)
+	}
+	if _, err := (Object{Name: "web", DeniedPorts: []int{0}}).Policy(16); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Errorf("bad denied port: %v", err)
 	}
 	p, err = Object{Name: "web"}.Policy(16)
 	if err != nil || !p.Observe {
@@ -228,7 +242,8 @@ func TestStoreRejectsInvalidNonDockerSourceWholesale(t *testing.T) {
 	s := newTestStore(t, file)
 	for _, objs := range [][]Object{
 		{{Name: "web", Ports: []int{443}}, {Name: "db", Ports: []int{0}}},
-		{{Name: "web", Domains: []string{"*.example.com"}}},
+		{{Name: "web", Domains: []string{"*.*.example.com"}}},
+		{{Name: "web", DeniedCIDRs: []string{"0.0.0.0/0"}}},
 		{{Name: "web"}, {Name: "web"}},
 		{{Name: ""}},
 	} {
@@ -249,9 +264,9 @@ func TestStoreRejectsInvalidNonDockerSourceWholesale(t *testing.T) {
 	}
 }
 
-func TestStoreDockerLabelWildcardIsInvalid(t *testing.T) {
+func TestStoreDockerLabelBadNameIsInvalid(t *testing.T) {
 	labels := NewDockerLabels()
-	labels.Set([]docker.Container{labelled("c1", "web", map[string]string{"blocky.allowed-https-domains": "*.example.com"})})
+	labels.Set([]docker.Container{labelled("c1", "web", map[string]string{"blocky.denied-https-domains": "*.*.example.com"})})
 	file := &staticSource{origin: OriginFile, objs: []Object{{Name: "web", Ports: []int{443}}}}
 	s := newTestStore(t, labels)
 	if o, ok := s.Resolve("web"); !ok || o.Error == "" {

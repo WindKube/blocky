@@ -80,7 +80,7 @@ func TestLabelPolicies(t *testing.T) {
 	both := helpers.StartClient(t, p, "blocky-e2e-both", labels("ports", "53,443", "https-domains", allowed))
 	observe := helpers.StartClient(t, p, "blocky-e2e-observe", labels())
 	invalid := helpers.StartClient(t, p, "blocky-e2e-invalid", labels("ports", "http"))
-	wildcard := helpers.StartClient(t, p, "blocky-e2e-wildcard", labels("https-domains", "*.allowed.test"))
+	wildcard := helpers.StartClient(t, p, "blocky-e2e-wildcard", labels("https-domains", "*.*.allowed.test"))
 
 	for _, c := range []*helpers.Client{sni, ports, noDNS, both, observe} {
 		d.WaitContainer(t, c.Name, active("docker"))

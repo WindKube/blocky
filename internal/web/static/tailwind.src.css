@@ -747,6 +747,7 @@ button, input, select { font-family: inherit; color: inherit; }
 .policy-form__field { display: grid; gap: 4px; margin-top: 4px; font-size: 12px; }
 .policy-form__label { color: var(--text-muted); }
 .policy-form__choice { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.label-chip.is-deny { border-color: var(--block-border); }
 .policy-form__hint { color: var(--text-faint); font-size: 11px; }
 .policy-edit > summary { list-style: none; display: inline-flex; cursor: pointer; }
 .policy-edit > summary::-webkit-details-marker { display: none; }
@@ -783,7 +784,7 @@ button, input, select { font-family: inherit; color: inherit; }
   background: var(--bg-sunken);
 }
 .pctl__state.is-allowed { color: var(--allow-2); background: var(--allow-bg); border-color: var(--allow-border); }
-.pctl__state.is-blocked, .pctl__state.is-invalid { color: var(--block); background: var(--block-bg); border-color: var(--block-border); }
+.pctl__state.is-blocked, .pctl__state.is-denied, .pctl__state.is-invalid { color: var(--block); background: var(--block-bg); border-color: var(--block-border); }
 .pctl__state.is-would-block { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
 .pctl__btn {
   width: 20px; height: 20px;

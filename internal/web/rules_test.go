@@ -78,7 +78,7 @@ func TestRuleRoutesEnforceOwnership(t *testing.T) {
 	if q := post("/rules/db", url.Values{"ports": {"x"}}); !strings.Contains(q.Get("error"), "not a number") {
 		t.Errorf("bad port: %v", q)
 	}
-	if q := post("/rules/db", url.Values{"domains": {"*.b.com"}}); !strings.Contains(q.Get("error"), "wildcard") {
+	if q := post("/rules/db", url.Values{"domains": {"*.*.b.com"}}); !strings.Contains(q.Get("error"), "wildcard") {
 		t.Errorf("wildcard: %v", q)
 	}
 	if q := post("/rules/db/delete", nil); q.Get("error") != "" {
