@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -477,5 +478,68 @@ func TestLoopback(t *testing.T) {
 		if got := loopback(addr); got != want {
 			t.Errorf("loopback(%q) = %v, want %v", addr, got, want)
 		}
+	}
+}
+
+func TestDashboardPolicyRoundTrip(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+	post := func(path string, form url.Values) url.Values {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, req)
+		loc, _ := url.Parse(w.Header().Get("Location"))
+		return loc.Query()
+	}
+	editForm := func() string {
+		t.Helper()
+		page := s.do("GET", "/rules", "").Body.String()
+		start := strings.Index(page, `action="/rules/web"`)
+		if start < 0 {
+			t.Fatalf("no edit form for web")
+		}
+		return page[start : start+strings.Index(page[start:], "</form>")]
+	}
+
+	if q := post("/rules", url.Values{"name": {"web"}, "domains": {"api.example.com"},
+		"ports": {"53, 443"}, "cidrs": {"10.0.0.0/8, 192.168.1.10"}, "observe": {"false"}}); q.Get("ok") == "" {
+		t.Fatalf("create: %v", q)
+	}
+	p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", ""))
+	if p.Origin != "ui" || p.Observe || !slices.Equal(p.AllowedHTTPSDomains, []string{"api.example.com"}) ||
+		!slices.Equal(p.AllowedPorts, []int{53, 443}) || !slices.Equal(p.AllowedCIDRs, []string{"10.0.0.0/8", "192.168.1.10"}) {
+		t.Fatalf("API sees %+v", p)
+	}
+	form := editForm()
+	for _, want := range []string{`value="api.example.com"`, `value="53, 443"`, `value="10.0.0.0/8, 192.168.1.10"`,
+		`value="false" checked`, "Allow HTTPS domains", "Allow ports", "Allow IPs and CIDRs", "Default action"} {
+		if !strings.Contains(form, want) {
+			t.Errorf("edit form missing %q", want)
+		}
+	}
+	if page := s.do("GET", "/rules", "").Body.String(); !strings.Contains(page, "deny · everything not allowed") {
+		t.Error("rules page does not show the deny default")
+	}
+
+	if w := s.do("PUT", "/api/v1/policies/web", `{"allowed_https_domains":["api.example.com"],"observe":true}`); w.Code != 200 {
+		t.Fatalf("API update: %d %s", w.Code, w.Body)
+	}
+	if form := editForm(); !strings.Contains(form, `value="true" checked`) || strings.Contains(form, `value="false" checked`) {
+		t.Errorf("observe from the API not shown as the default action: %s", form)
+	}
+
+	if q := post("/rules/web", url.Values{"domains": {"api.example.com"}, "observe": {"false"}}); q.Get("ok") == "" {
+		t.Fatalf("dashboard edit: %v", q)
+	}
+	if p := decode[PolicyObject](t, s.do("GET", "/api/v1/policies/web", "")); p.Observe || p.Origin != "api" {
+		t.Errorf("after switching the default to deny: %+v", p)
+	}
+
+	if page := s.do("GET", "/rules", "").Body.String(); strings.Contains(page, `action="/rules/db"`) {
+		t.Error("the YAML file's policy is editable in the dashboard")
+	}
+	if q := post("/rules/db", url.Values{"ports": {"80"}}); !strings.Contains(q.Get("error"), "read-only") {
+		t.Errorf("dashboard edit of a file policy: %v", q)
 	}
 }

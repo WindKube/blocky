@@ -104,6 +104,8 @@
 - The filter form fires `change` on blur even when nothing changed, and each `ws-send` clears and replays the table. app.js drops a send identical to the last one; without that, clicking a row button right after typing a filter removes the button between mousedown and mouseup and the click is lost (no dialog, no request).
 - Plain CSS added to `tailwind.src.css` can be copied into `tailwind.css` by hand; keep both in step.
 - IP controls (`ip:A.B.C.D:PORT/PROTO`) appear only on flows without a domain target and not to port 53: a name rule is the better rule, and a resolver /32 is noise.
+- Rules page policy form (`ruleForm`): a policy is an allow-list, so "deny" is the default action (`observe=false`, a radio pair; anything but `"true"` enforces, so old checkbox posts still work), not a list. Deny entries and `*.` wildcards need datapath work (the reserved `policy_cidrs` value for `except`, the hash suffix matcher); don't fake them in the form. Inputs are wrapped in their `<label>` (one form per editable policy, and names aren't valid ids); keep hints outside the label or they join the accessible name `GetByLabel` matches.
+- Edit forms of existing policies sit in a closed `<details class="policy-edit">`: e2e clicks its summary first (Playwright can't fill or see a Save inside it), and each save redirects, closing it again.
 
 ## Reconciler (`internal/reconciler`)
 
@@ -134,7 +136,7 @@
 - huma schema names `Node`, `Edge` and `PortStat` are taken by the graph types.
 - The map is plain SVG (no vendored graph library). e2e finds elements by node ID: `#map .node[data-id='d:<name>']`, `#map .edge[data-target=...]`. IDs are `c:<id12>`, `d:<name>`, `ip:<addr>`, `dns:<addr>`, `o:<id12>` (per-container overflow) and `if:<ifindex>` (unknown container).
 - e2e: a dropped connection to another container needs no listener there (the SYN is dropped), so a plain curl client works as the target.
-- Previewing the dashboard without BPF or rootful Docker: a throwaway `main` that calls `api.New` with a graph filled by `Observe`, plus `chromedp/headless-shell` run with its default entrypoint and `-p 9222:9222` (passing `--remote-debugging-port` breaks its socat 9222→9223 proxy), reached over the host's LAN IP.
+- Previewing the dashboard without BPF or rootful Docker: a throwaway `main` that calls `api.New` with a graph filled by `Observe`, plus `chromedp/headless-shell` run with its default entrypoint and `-p 9222:9222` (passing `--remote-debugging-port` breaks its socat 9222→9223 proxy), reached over the host's LAN IP. On rootless Docker the CDP endpoint is fine on `127.0.0.1:<published port>`, but the page URL must be the LAN IP (the browser runs in the container's netns). The ms-playwright Chromium the driver downloads can't start here (no GTK/atk libs).
 
 ## Stacked PRs
 

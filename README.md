@@ -186,6 +186,12 @@ come from:
 | REST API      | `/api/v1/policies` (see [HTTP API](#http-api)); stored in `$BLOCKY_DATA_DIR/api-policies.json` | yes, unless `BLOCKY_LOCK_API_OBJECTS` is on |
 | Dashboard     | Rules page; stored in `$BLOCKY_DATA_DIR/ui-policies.json`           | yes                       |
 
+Policies are allow-lists: the Rules page form has the three allow lists and
+a default action, **deny** everything not allowed (enforce) or **allow**
+everything and report what would be denied (`observe`). There are no deny
+entries: to deny a destination, leave it off the allow lists or list smaller
+CIDRs around it. A policy with no allow entries only observes.
+
 ```yaml
 containers:
   - container: web
