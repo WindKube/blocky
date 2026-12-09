@@ -189,7 +189,7 @@ func FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []strin
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = nameSourceBadge(ev.NameSource).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = NameSourceBadge(ev.NameSource).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -337,9 +337,9 @@ func verdictBadge(v types.Verdict) templ.Component {
 	})
 }
 
-// nameSourceBadge says where a flow's name came from. Only SNI and Host are
+// NameSourceBadge says where a flow's name came from. Only SNI and Host are
 // what the kernel judged the flow by; a DNS answer is a label added later.
-func nameSourceBadge(src types.NameSource) templ.Component {
+func NameSourceBadge(src types.NameSource) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {

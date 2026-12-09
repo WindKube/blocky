@@ -228,7 +228,8 @@ Limits, all by design of a single-packet, in-kernel check:
   name through, as it does HTTPS. List ports (without 80) to keep plain HTTP
   out.
 
-Live traffic shows where each flow's name came from: `sni`, `host` (the HTTP
+Live traffic and the container page's history show where each flow's
+name came from (for history, the destination's latest flow): `sni`, `host` (the HTTP
 request), or `dns`. A `dns` name is either the question of a DNS query, or,
 for a flow the kernel saw no name in, the name the container last resolved
 the destination IP to; that one is only a label, domain rules never matched

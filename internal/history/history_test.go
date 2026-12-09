@@ -355,3 +355,39 @@ func TestIngressKeyedByPeerAndLocalPort(t *testing.T) {
 		t.Errorf("egress series = %+v", ser.Totals)
 	}
 }
+
+func TestNameSourceOfLatestFlow(t *testing.T) {
+	s := newStore(t, Options{}, nil)
+	ctx := context.Background()
+	at := func(m int, src types.NameSource, port uint16) types.FlowEvent {
+		ev := flow("web", "a.test", "1.2.3.4", port, types.VerdictAllow, t0.Add(time.Duration(-m)*time.Minute))
+		ev.NameSource = src
+		return ev
+	}
+	s.Observe(at(30, types.NameSourceDNSAnswer, 80))
+	mustFlush(t, s)
+	s.Observe(at(10, types.NameSourceHTTPHost, 80))
+	s.Observe(at(40, types.NameSourceDNSAnswer, 80)) // older: must not win
+	s.Observe(at(5, types.NameSourceSNI, 443))
+	mustFlush(t, s)
+	d, err := s.Destinations(ctx, "web", Range1h, Filter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uint16]types.NameSource{}
+	for _, x := range d {
+		got[x.Port] = x.NameSource
+	}
+	if got[80] != types.NameSourceHTTPHost || got[443] != types.NameSourceSNI || len(got) != 2 {
+		t.Errorf("name sources = %v", got)
+	}
+	h, err := s.HostStats(ctx, "a.test", "", Range1h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range h.Containers {
+		if want := got[u.Port]; u.NameSource != want {
+			t.Errorf("host stats port %d: name source %q, want %q", u.Port, u.NameSource, want)
+		}
+	}
+}

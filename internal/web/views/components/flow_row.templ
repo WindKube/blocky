@@ -41,7 +41,7 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []stri
 						<span class="faint" style="font-size:11px;">peer</span>
 					}
 					<span class="domain__name">{ flowName(ev) }</span>
-					@nameSourceBadge(ev.NameSource)
+					@NameSourceBadge(ev.NameSource)
 					<span class="mono faint" style="font-size:11px;">:{ strconv.Itoa(int(ev.DstPort)) }</span>
 					if withPolicy && ev.Name != "" {
 						<span class="mono faint" style="font-size:11px;" title="A domain rule covers every IP the name resolves to">{ ev.DstIP }</span>
@@ -102,9 +102,9 @@ templ verdictBadge(v types.Verdict) {
 	}
 }
 
-// nameSourceBadge says where a flow's name came from. Only SNI and Host are
+// NameSourceBadge says where a flow's name came from. Only SNI and Host are
 // what the kernel judged the flow by; a DNS answer is a label added later.
-templ nameSourceBadge(src types.NameSource) {
+templ NameSourceBadge(src types.NameSource) {
 	if label, title := nameSourceText(src); label != "" {
 		<span class="badge is-muted name-src" data-source={ string(src) } title={ title }>{ label }</span>
 	}

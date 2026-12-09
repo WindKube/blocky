@@ -165,4 +165,33 @@ func TestHTTPHost(t *testing.T) {
 		expect(t, "other host still passes", obs.HTTPHost(t, "other.test"), true)
 		d.WaitFlow(t, "deny from the dashboard", hostFlow(obs.Name, types.VerdictDrop, types.ReasonHostDenied, "unlisted.test"))
 	})
+
+	t.Run("history", func(t *testing.T) {
+		want := map[string]types.NameSource{
+			helpers.GistHost + ":80": types.NameSourceHTTPHost,
+			helpers.APIHost + ":443": types.NameSourceSNI,
+			allowed + ":53":          types.NameSourceDNSQuery,
+			allowed + ":8080":        types.NameSourceDNSAnswer,
+		}
+		waitDests(t, d, c.Name, "name sources", func(m map[string]containerDest) bool {
+			for k, src := range want {
+				if m[k].NameSource != src {
+					return false
+				}
+			}
+			return true
+		})
+		page := newPage(t, helpers.StartBrowser(t))
+		goTo(t, page, d.URL+"/containers/"+c.Name+"?range=1h")
+		for _, r := range []struct{ host, port, src, text string }{
+			{helpers.GistHost, "80/tcp", "http-host", "host"},
+			{helpers.APIHost, "443/tcp", "sni", "sni"},
+			{allowed, "53/udp", "dns-query", "dns"},
+			{allowed, "8080/tcp", "dns-answer", "dns"},
+		} {
+			b := page.Locator("#dest-rows tr[data-host='" + r.host + "'][data-port='" + r.port + "'] .name-src")
+			must(t, expectPW.Locator(b).ToHaveAttribute("data-source", r.src))
+			must(t, expectPW.Locator(b).ToHaveText(r.text))
+		}
+	})
 }

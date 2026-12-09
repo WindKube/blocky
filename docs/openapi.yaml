@@ -89,6 +89,13 @@ components:
         last_seen:
           format: date-time
           type: string
+        name_source:
+          enum:
+            - sni
+            - http-host
+            - dns-query
+            - dns-answer
+          type: string
         observed:
           format: int64
           type: integer
@@ -230,6 +237,13 @@ components:
           type: string
         last_seen:
           format: date-time
+          type: string
+        name_source:
+          enum:
+            - sni
+            - http-host
+            - dns-query
+            - dns-answer
           type: string
         observed:
           format: int64
