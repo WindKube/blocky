@@ -145,7 +145,7 @@ func TestRenderPages(t *testing.T) {
 			},
 			mustContain: []string{"Rules", "api-gateway", "api.stripe.com", "*.amazonaws.com",
 				"New policy", "docker labels", "shadowed by docker labels", `action="/rules/api-gateway/delete"`,
-				"defined in /etc/blocky.yaml", "observe-only", "no running container",
+				"defined in /etc/blocky.yaml", "no allow entries, all traffic allowed", "no running container",
 				"invalid · config file policy applies"},
 		},
 		{

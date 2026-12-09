@@ -1020,7 +1020,7 @@ button, input, select {
 }
 .rule-group__title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
@@ -1041,12 +1041,64 @@ button, input, select {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  min-width: 56px;
+  min-width: 88px;
 }
 .rule-group__row .vs {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.policy-form {
+  display: grid;
+  gap: 10px;
+  max-width: 760px;
+}
+.policy-form__set {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px 10px;
+  margin: 0;
+}
+.policy-form__legend {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0 4px;
+}
+.policy-form__field {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.policy-form__label {
+  color: var(--text-muted);
+}
+.policy-form__choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.policy-form__hint {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.policy-edit > summary {
+  list-style: none;
+  display: inline-flex;
+  cursor: pointer;
+}
+.policy-edit > summary::-webkit-details-marker {
+  display: none;
+}
+.policy-edit[open] > summary {
+  margin-bottom: 8px;
 }
 @keyframes slideIn {
   from {

@@ -171,19 +171,50 @@ templ exclusionGroup(e configsrc.ExclusionEntry, hits uint64, editable bool) {
 	</div>
 }
 
+// ruleForm edits a policy's allow lists and default action. The model is an
+// allow-list: everything not allowed is denied unless the policy observes.
 templ ruleForm(action string, o configsrc.Object, withName bool) {
-	<form method="post" action={ templ.SafeURL(action) } style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+	<form method="post" action={ templ.SafeURL(action) } class="policy-form">
 		if withName {
-			<input name="name" required placeholder="container name" aria-label="Container name" style={ inputStyle }/>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Container name</span>
+				<input name="name" required placeholder="my-app" style={ inputStyle }/>
+			</label>
 		}
-		<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" aria-label="Allowed HTTPS domains" style={ inputStyle + "flex:2;" }/>
-		<input name="ports" value={ joinPorts(o.Ports) } placeholder="ports, e.g. 53, 443" aria-label="Allowed ports" style={ inputStyle + "flex:1;" }/>
-		<input name="cidrs" value={ strings.Join(o.CIDRs, ", ") } placeholder="IPs or CIDRs, e.g. 10.0.0.0/8" aria-label="Allowed CIDRs" title="Any flow to these IPv4 addresses or ranges is allowed, whatever the port or SNI" style={ inputStyle + "flex:1;" }/>
-		<label class="muted" style="display:flex; align-items:center; gap:4px; font-size:12px;" title="Emit what the rules would drop instead of dropping it">
-			<input type="checkbox" name="observe" value="true" checked?={ o.Observe }/>
-			observe only
-		</label>
-		<button type="submit" class="btn is-primary">Save</button>
+		<fieldset class="policy-form__set">
+			<legend class="policy-form__legend">Default action</legend>
+			<label class="policy-form__choice">
+				<input type="radio" name="observe" value="false" checked?={ !o.Observe }/>
+				Deny everything not allowed
+			</label>
+			<label class="policy-form__choice">
+				<input type="radio" name="observe" value="true" checked?={ o.Observe }/>
+				Allow everything, report what would be denied (observe)
+			</label>
+		</fieldset>
+		<fieldset class="policy-form__set">
+			<legend class="policy-form__legend">Allow</legend>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Allow HTTPS domains</span>
+				<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">Exact TLS SNI names on tcp/443, comma separated. *.wildcards are not enforced yet and are rejected.</span>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Allow ports</span>
+				<input name="ports" value={ joinPorts(o.Ports) } placeholder="53, 443" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">Destination ports, tcp and udp. Without ports only DNS to the container's resolvers and HTTPS to the domains above pass.</span>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Allow IPs and CIDRs</span>
+				<input name="cidrs" value={ strings.Join(o.CIDRs, ", ") } placeholder="10.0.0.0/8, 192.168.1.10" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">IPv4 addresses or ranges; any flow to them passes, whatever the port or SNI.</span>
+		</fieldset>
+		<fieldset class="policy-form__set">
+			<legend class="policy-form__legend">Deny</legend>
+			<span class="policy-form__hint">Everything not allowed above is denied. To deny a destination, leave it off the allow lists (or use Block in Live traffic); to deny part of a range, replace the range with smaller ranges that leave that part out. A policy with no allow entries only observes.</span>
+		</fieldset>
+		<div><button type="submit" class="btn is-primary">Save</button></div>
 	</form>
 }
 
@@ -218,7 +249,7 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 			}
 			if len(e.Domains) > 0 {
 				<div class="rule-group__row">
-					<span class="k">domains</span>
+					<span class="k">allow https</span>
 					<div class="vs">
 						for _, d := range e.Domains {
 							<span class="label-chip mono"><span class="v">{ d }</span></span>
@@ -228,7 +259,7 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 			}
 			if len(e.Ports) > 0 {
 				<div class="rule-group__row">
-					<span class="k">ports</span>
+					<span class="k">allow ports</span>
 					<div class="vs">
 						for _, p := range e.Ports {
 							<span class="label-chip mono"><span class="v">{ fmt.Sprintf("%d", p) }</span></span>
@@ -238,7 +269,7 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 			}
 			if len(e.CIDRs) > 0 {
 				<div class="rule-group__row">
-					<span class="k">cidrs</span>
+					<span class="k">allow ips</span>
 					<div class="vs">
 						for _, c := range e.CIDRs {
 							<span class="label-chip mono"><span class="v">{ c }</span></span>
@@ -246,23 +277,28 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 					</div>
 				</div>
 			}
-			if e.Observe && e.HasRules() {
-				<div class="rule-group__row">
-					<span class="k">mode</span>
-					<div class="vs"><span class="badge is-info">observe · rules not enforced, would-be drops are emitted</span></div>
-				</div>
-			}
-			if !e.HasRules() && e.Error == "" {
-				<div class="rule-group__row">
-					<span class="k">mode</span>
-					<div class="vs"><span class="badge is-info">observe-only · all traffic allowed and emitted</span></div>
+			if e.Error == "" {
+				<div class="rule-group__row" data-testid="default-action">
+					<span class="k">default</span>
+					<div class="vs">
+						if !e.HasRules() {
+							<span class="badge is-info">observe · no allow entries, all traffic allowed and reported</span>
+						} else if e.Observe {
+							<span class="badge is-info">observe · rules not enforced, would-be denies are reported</span>
+						} else {
+							<span class="badge is-block">deny · everything not allowed</span>
+						}
+					</div>
 				</div>
 			}
 			if editable {
 				<div class="rule-group__row">
 					<span class="k">edit</span>
 					<div class="vs" style="flex-direction:column; align-items:stretch; gap:6px;">
-						@ruleForm("/rules/"+e.Name, e.Object, false)
+						<details class="policy-edit">
+							<summary class="btn">Edit</summary>
+							@ruleForm("/rules/"+e.Name, e.Object, false)
+						</details>
 						<form method="post" action={ templ.SafeURL("/rules/" + e.Name + "/delete") } onsubmit="return confirm('Delete this policy?')">
 							<button type="submit" class="btn">Delete</button>
 						</form>
