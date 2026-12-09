@@ -20,6 +20,7 @@ import (
 	dnscache "blocky/internal/dns"
 	"blocky/internal/exclude"
 	"blocky/internal/graph"
+	"blocky/internal/history"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"blocky/internal/types"
@@ -32,11 +33,12 @@ import (
 var update = flag.Bool("update", false, "rewrite docs/openapi.yaml")
 
 type testServer struct {
-	t     *testing.T
-	h     http.Handler
-	store *configsrc.Store
-	graph *graph.Graph
-	flows *tap.FlowCache
+	t       *testing.T
+	h       http.Handler
+	store   *configsrc.Store
+	graph   *graph.Graph
+	flows   *tap.FlowCache
+	history *history.Store
 }
 
 func newTestServer(t *testing.T, cfg config.Config) *testServer {
@@ -81,12 +83,17 @@ func newTestServer(t *testing.T, cfg config.Config) *testServer {
 		cfg.DataDir = dir
 	}
 	g := graph.New(graph.Limits{MaxEdges: 100, MaxDestPerContainer: 100, Retention: time.Hour}, rec)
-	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store, Graph: g,
-		Exclusions: exclusions, Excluded: exclude.NewFilter(nil)})
+	hist, err := history.Open(filepath.Join(dir, "history.db"), history.Options{}, rec, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testServer{t: t, h: s.engine, store: store, graph: g, flows: flows}
+	t.Cleanup(func() { _ = hist.Close() })
+	s, err := New(cfg, zerolog.Nop(), Deps{Rec: rec, Hub: hub, DNS: cache, FlowCache: flows, Store: store, Graph: g,
+		Exclusions: exclusions, Excluded: exclude.NewFilter(nil), History: hist})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testServer{t: t, h: s.engine, store: store, graph: g, flows: flows, history: hist}
 }
 
 func (s *testServer) do(method, path, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -292,6 +299,68 @@ func TestGraph(t *testing.T) {
 	fl := decode[struct{ Flows []types.FlowEvent }](t, s.do("GET", "/api/v1/graph/flows?container=web&node=d:api.example.com", ""))
 	if len(fl.Flows) != 1 || fl.Flows[0].Name != "api.example.com" {
 		t.Errorf("graph flows = %+v", fl.Flows)
+	}
+}
+
+func TestHistory(t *testing.T) {
+	s := newTestServer(t, config.Config{})
+	now := time.Now()
+	for _, ev := range []types.FlowEvent{
+		{Timestamp: now, ContainerName: "db", Name: "pg.example.com", DstIP: "10.0.0.5", DstPort: 5432, Protocol: "tcp",
+			Verdict: types.VerdictAllow, Reason: types.ReasonPortAllowed},
+		{Timestamp: now, ContainerName: "db", DstIP: "8.8.8.8", DstPort: 22, Protocol: "tcp",
+			Verdict: types.VerdictDrop, Reason: types.ReasonPortBlocked},
+		{Timestamp: now, ContainerName: "web", Name: "pg.example.com", DstIP: "10.0.0.6", DstPort: 5432, Protocol: "tcp",
+			Verdict: types.VerdictDrop, Reason: types.ReasonPortBlocked},
+	} {
+		s.history.Observe(ev)
+	}
+	if err := s.history.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	w := s.do("GET", "/api/v1/containers/db/history?range=1h", "")
+	if w.Code != 200 {
+		t.Fatalf("history: %d %s", w.Code, w.Body)
+	}
+	h := decode[SeriesBody](t, w)
+	if h.BucketSeconds != 60 || len(h.Series) != 60 || h.Totals != (history.Counts{Allowed: 1, Blocked: 1}) {
+		t.Errorf("history = %+v", h)
+	}
+	if w := s.do("GET", "/api/v1/containers/db/history?range=2d", ""); w.Code != 422 {
+		t.Errorf("bad range: %d", w.Code)
+	}
+
+	w = s.do("GET", "/api/v1/containers/db/destinations?range=1h&direction=egress", "")
+	dests := decode[struct {
+		Destinations []ContainerDestination `json:"destinations"`
+	}](t, w).Destinations
+	rules := map[string]string{}
+	for _, d := range dests {
+		rules[d.Host] = d.Rule
+	}
+	if len(dests) != 2 || rules["pg.example.com"] != "port 5432" || rules["8.8.8.8"] != "" {
+		t.Errorf("destinations = %+v", dests)
+	}
+
+	w = s.do("GET", "/api/v1/destinations?range=24h&search=PG.example", "")
+	hosts := decode[struct {
+		Destinations []history.Host `json:"destinations"`
+	}](t, w).Destinations
+	if len(hosts) != 1 || hosts[0].Containers != 2 || hosts[0].Count != 2 {
+		t.Errorf("hosts = %+v", hosts)
+	}
+
+	w = s.do("GET", "/api/v1/destinations/pg.example.com/stats?range=1h", "")
+	st := decode[struct {
+		SeriesBody
+		Ports      []history.PortUse      `json:"ports"`
+		IPs        []string               `json:"ips"`
+		Containers []history.ContainerUse `json:"containers"`
+	}](t, w)
+	if st.Totals != (history.Counts{Allowed: 1, Blocked: 1}) || len(st.Containers) != 2 || len(st.Ports) != 1 ||
+		len(st.IPs) != 2 || st.Series[59].Containers != 2 {
+		t.Errorf("stats = %+v", st)
 	}
 }
 

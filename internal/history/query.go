@@ -143,7 +143,7 @@ type Destination struct {
 	// Reply marks traffic from one of the container's exposed ports (Port):
 	// replies to inbound connections judged as new flows.
 	Reply     bool      `json:"reply,omitempty"`
-	IPs       []string  `json:"ips" doc:"Addresses seen for a domain (at most 8)"`
+	IPs       []string  `json:"ips" doc:"Addresses seen for a domain (at most 8); the resolver for DNS queries (port 53)"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
 	Count     int64     `json:"count" doc:"Flows in the range"`
@@ -314,7 +314,8 @@ type HostStats struct {
 	Ports      []PortUse
 	Containers []ContainerUse
 	// IPs are the addresses a domain was reached at, as far as blocky saw
-	// them (at most 8 per container and port).
+	// them (at most 8 per container and port). DNS queries for the name
+	// (port 53) went to a resolver, so their addresses are left out.
 	IPs []string
 }
 
@@ -388,7 +389,7 @@ func (s *Store) HostStats(ctx context.Context, host, dir string, r Range) (HostS
 		p.add(u.Counts)
 		p.Count = p.Total()
 		for _, ip := range strings.Fields(ips) {
-			if !slices.Contains(out.IPs, ip) {
+			if u.Port != 53 && !slices.Contains(out.IPs, ip) {
 				out.IPs = append(out.IPs, ip)
 			}
 		}

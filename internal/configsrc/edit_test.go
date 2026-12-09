@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"blocky/internal/docker"
+	"blocky/internal/types"
 )
 
 func dom(d string) Target { return Target{Domain: d} }
@@ -209,4 +210,42 @@ func TestStoreEdit(t *testing.T) {
 		t.Fatalf("locked api object: %v", err)
 	}
 	s.Unsubscribe(notified)
+}
+
+func TestRule(t *testing.T) {
+	legacy := Object{Domains: []string{"API.example.com"}, CIDRs: []string{"10.0.0.0/8"}}
+	ports := Object{Domains: []string{"api.example.com"}, Ports: []int{53, 443, 5432}}
+	portsOnly := Object{Ports: []int{443}}
+	ip := func(s string, port int, proto string) Target {
+		return Target{IP: netip.MustParseAddr(s), Port: port, Proto: proto}
+	}
+	for _, c := range []struct {
+		o    Object
+		t    Target
+		want string
+	}{
+		{legacy, Target{Domain: "api.example.com"}, "domain API.example.com"},
+		{legacy, Target{Domain: "other.example.com"}, ""},
+		{legacy, ip("10.1.2.3", 22, "tcp"), "cidr 10.0.0.0/8"},
+		{legacy, ip("8.8.8.8", 22, "tcp"), ""},
+		{legacy, Target{Port: 53}, "dns resolvers"},
+		{ports, Target{Domain: "api.example.com"}, "domain api.example.com"},
+		{ports, ip("8.8.8.8", 5432, "tcp"), "port 5432"},
+		{ports, ip("8.8.8.8", 443, "tcp"), ""},
+		{portsOnly, Target{Domain: "any.example.com"}, "port 443"},
+		{Object{Observe: true}, Target{Domain: "api.example.com"}, ""},
+		{Object{Domains: []string{"*.example.com"}}, Target{Domain: "a.example.com"}, "domain *.example.com"},
+		{Object{Domains: []string{"*.example.com"}, DeniedDomains: []string{"gist.example.com"}}, Target{Domain: "gist.example.com"}, "deny domain gist.example.com"},
+		{Object{Observe: true, DeniedPorts: []int{22}}, ip("8.8.8.8", 22, "tcp"), "deny port 22"},
+		{Object{Ports: []int{5432}, DeniedCIDRs: []string{"10.0.0.0/8"}}, ip("10.1.2.3", 5432, "tcp"), "deny cidr 10.0.0.0/8"},
+		{Object{DeniedPorts: []int{443}}, Target{Domain: "a.example.com"}, "deny port 443"},
+	} {
+		if got := c.o.Rule(c.t); got != c.want {
+			t.Errorf("%+v.Rule(%v) = %q, want %q", c.o, c.t, got, c.want)
+		}
+	}
+	ev := types.FlowEvent{ContainerName: "web", Name: "unlisted.example.com", DstIP: "1.1.1.1", DstPort: 53, Protocol: "udp"}
+	if got := legacy.RuleFor(ev); got != "dns resolvers" {
+		t.Errorf("RuleFor(DNS query) = %q", got)
+	}
 }

@@ -380,6 +380,10 @@ func (s *Store) take() map[pendKey]*pending {
 	return p
 }
 
+// Flush writes what Observe collected. Only for a Store whose Run is not
+// running, e.g. in tests.
+func (s *Store) Flush(ctx context.Context) error { return s.flush(ctx) }
+
 // flush writes the pending aggregates in one transaction. On failure they
 // are lost: history is best effort, and retrying could grow memory without
 // bound while the disk is full.

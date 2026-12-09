@@ -152,7 +152,7 @@ func Run(ctx context.Context, cfg config.Config, log zerolog.Logger) error {
 
 	// HTTP/WS server.
 	srv, err := api.New(cfg, log, api.Deps{Rec: rec, Hub: hub, DNS: dnsCache, FlowCache: flowCache, Store: store, Graph: g,
-		Exclusions: exclusions, Excluded: exFilter})
+		Exclusions: exclusions, Excluded: exFilter, History: hist})
 	if err != nil {
 		return err
 	}

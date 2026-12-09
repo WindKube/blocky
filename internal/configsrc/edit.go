@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"blocky/internal/types"
 )
 
 // Target is a destination a policy can name: a TLS SNI name (on tcp/443), a
@@ -135,6 +137,99 @@ func (o Object) Denies(t Target) bool {
 		return true
 	}
 	return slices.Contains(o.DeniedPorts, t.Port)
+}
+
+// Rule names the deny entry that drops a new flow to t ("deny domain
+// *.example.com", "deny cidr 10.0.0.0/8", "deny port 22") or the rule that
+// lets it through ("domain example.com", "cidr 10.0.0.0/8", "port 443",
+// "dns resolvers"), or "" when neither does or the object has no rules.
+func (o Object) Rule(t Target) string {
+	if r := o.denyRule(t); r != "" {
+		return r
+	}
+	if !o.HasRules() {
+		return ""
+	}
+	if t.IP.IsValid() {
+		for _, c := range o.CIDRs {
+			if p, ok := prefix(c); ok && p.Contains(t.IP) {
+				return "cidr " + c
+			}
+		}
+	}
+	if !o.passesRules(t) {
+		return ""
+	}
+	switch {
+	case t.Domain != "" && len(o.Domains) > 0:
+		i := slices.IndexFunc(o.Domains, func(d string) bool { return nameMatches(d, t.Domain) })
+		return "domain " + o.Domains[i]
+	case len(o.Ports) > 0 && t.Domain != "":
+		return "port 443"
+	case len(o.Ports) > 0:
+		return "port " + strconv.Itoa(t.Port)
+	}
+	return "dns resolvers"
+}
+
+func (o Object) denyRule(t Target) string {
+	if t.Domain != "" {
+		if i := slices.IndexFunc(o.DeniedDomains, func(d string) bool { return nameMatches(d, t.Domain) }); i >= 0 {
+			return "deny domain " + o.DeniedDomains[i]
+		}
+		if slices.Contains(o.DeniedPorts, 443) {
+			return "deny port 443"
+		}
+		return ""
+	}
+	if t.IP.IsValid() {
+		for _, c := range o.DeniedCIDRs {
+			if p, ok := prefix(c); ok && p.Contains(t.IP) {
+				return "deny cidr " + c
+			}
+		}
+	}
+	if slices.Contains(o.DeniedPorts, t.Port) {
+		return "deny port " + strconv.Itoa(t.Port)
+	}
+	return ""
+}
+
+// RuleFor is Rule for the first of FlowTargets(ev) a rule lets through.
+func (o Object) RuleFor(ev types.FlowEvent) string {
+	for _, t := range FlowTargets(ev) {
+		if r := o.Rule(t); r != "" {
+			return r
+		}
+	}
+	return ""
+}
+
+// FlowTargets lists what a policy could allow or block for ev: the SNI of
+// an HTTPS flow, the destination port and IP of the others. A DNS flow gets
+// both its queried name (for HTTPS to it) and port 53, which a port list
+// gates, but not the resolver's IP. A flow with an SNI gets no IP target: a
+// name rule covers every IP the name resolves to.
+func FlowTargets(ev types.FlowEvent) []Target {
+	if ev.ContainerName == "" || !ValidName(ev.ContainerName) || ev.DstPort == 0 {
+		return nil
+	}
+	port := Target{Port: int(ev.DstPort)}
+	named := ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53
+	t, err := ParseTarget("domain:" + ev.Name)
+	switch {
+	case named && err == nil && ev.DstPort == 53:
+		return []Target{t, port}
+	case named && err == nil:
+		return []Target{t}
+	case ev.DstPort == 53:
+		return []Target{port}
+	}
+	ip, err := netip.ParseAddr(ev.DstIP)
+	if err == nil && ip.Is4() && !ip.IsUnspecified() && (ev.Protocol == "tcp" || ev.Protocol == "udp") {
+		return []Target{port, {IP: ip, Port: port.Port, Proto: ev.Protocol}}
+	}
+	return []Target{port}
 }
 
 // Passes reports whether the rules let a new flow to t through, mirroring
