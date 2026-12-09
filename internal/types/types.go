@@ -38,7 +38,11 @@ const (
 	ReasonCIDRDenied       Reason = "cidr-denied"
 	// ReasonIngress marks a new flow into the container. Ingress is
 	// observe-only: always VerdictAllow, never enforced.
-	ReasonIngress Reason = "ingress"
+	ReasonIngress         Reason = "ingress"
+	ReasonHostAllowed     Reason = "host-allowed"
+	ReasonHostBlocked     Reason = "host-blocked"
+	ReasonHostDenied      Reason = "host-denied"
+	ReasonHTTPParseFailed Reason = "http-parse-failed"
 )
 
 // Direction says which end opened a flow.
@@ -48,6 +52,18 @@ type Direction string
 const (
 	DirEgress  Direction = "egress"
 	DirIngress Direction = "ingress"
+)
+
+// NameSource tells where a flow's Name came from.
+type NameSource string
+
+// NameSource values. The kernel reads SNI and Host and judges the flow by
+// them; a DNS answer only labels a flow the kernel saw no name in.
+const (
+	NameSourceSNI       NameSource = "sni"        // TLS ClientHello, tcp/443
+	NameSourceHTTPHost  NameSource = "http-host"  // HTTP request target or Host header, tcp/80
+	NameSourceDNSQuery  NameSource = "dns-query"  // the question of a DNS query (the flow is the query)
+	NameSourceDNSAnswer NameSource = "dns-answer" // an earlier DNS answer for the destination IP
 )
 
 // Policy is the compiled allowlist for one container.
@@ -129,19 +145,20 @@ const TruncatedName = "…"
 // received via the historical snapshot. Zero on events that haven't yet passed
 // through the hub.
 type FlowEvent struct {
-	Seq           uint64    `json:"seq,omitempty"`
-	Timestamp     time.Time `json:"ts"`
-	ContainerID   string    `json:"container_id"`
-	ContainerName string    `json:"container_name"`
-	Ifindex       int       `json:"ifindex"`
-	SrcIP         string    `json:"src_ip"`
-	SrcPort       uint16    `json:"src_port"`
-	DstIP         string    `json:"dst_ip"`
-	DstPort       uint16    `json:"dst_port"`
-	Protocol      string    `json:"protocol"` // tcp|udp
-	Name          string    `json:"name,omitempty"`
-	Verdict       Verdict   `json:"verdict"`
-	Reason        Reason    `json:"reason"`
+	Seq           uint64     `json:"seq,omitempty"`
+	Timestamp     time.Time  `json:"ts"`
+	ContainerID   string     `json:"container_id"`
+	ContainerName string     `json:"container_name"`
+	Ifindex       int        `json:"ifindex"`
+	SrcIP         string     `json:"src_ip"`
+	SrcPort       uint16     `json:"src_port"`
+	DstIP         string     `json:"dst_ip"`
+	DstPort       uint16     `json:"dst_port"`
+	Protocol      string     `json:"protocol"` // tcp|udp
+	Name          string     `json:"name,omitempty"`
+	NameSource    NameSource `json:"name_source,omitempty" enum:"sni,http-host,dns-query,dns-answer"`
+	Verdict       Verdict    `json:"verdict"`
+	Reason        Reason     `json:"reason"`
 	// Direction is ingress for a flow a peer opened to the container. Such
 	// an event is written from the container's side: DstIP is the peer,
 	// DstPort the container's port, SrcPort the peer's port.

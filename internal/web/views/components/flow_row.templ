@@ -41,9 +41,10 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []stri
 						<span class="faint" style="font-size:11px;">peer</span>
 					}
 					<span class="domain__name">{ flowName(ev) }</span>
+					@NameSourceBadge(ev.NameSource)
 					<span class="mono faint" style="font-size:11px;">:{ strconv.Itoa(int(ev.DstPort)) }</span>
 					if withPolicy && ev.Name != "" {
-						<span class="mono faint" style="font-size:11px;" title="A domain rule (TLS SNI) covers every IP the name resolves to">{ ev.DstIP }</span>
+						<span class="mono faint" style="font-size:11px;" title="A domain rule covers every IP the name resolves to">{ ev.DstIP }</span>
 					}
 				</div>
 			</td>
@@ -84,8 +85,8 @@ func flowDirection(ev types.FlowEvent) types.Direction {
 	return types.DirEgress
 }
 
-// flowName picks the SNI / QNAME if present; falls back to the destination IP
-// so the column never reads blank.
+// flowName picks the SNI / Host / QNAME if present; falls back to the
+// destination IP so the column never reads blank.
 func flowName(ev types.FlowEvent) string {
 	if ev.Name != "" {
 		return ev.Name
@@ -99,4 +100,26 @@ templ verdictBadge(v types.Verdict) {
 	} else {
 		<span class="badge is-block">block</span>
 	}
+}
+
+// NameSourceBadge says where a flow's name came from. Only SNI and Host are
+// what the kernel judged the flow by; a DNS answer is a label added later.
+templ NameSourceBadge(src types.NameSource) {
+	if label, title := nameSourceText(src); label != "" {
+		<span class="badge is-muted name-src" data-source={ string(src) } title={ title }>{ label }</span>
+	}
+}
+
+func nameSourceText(src types.NameSource) (string, string) {
+	switch src {
+	case types.NameSourceSNI:
+		return "sni", "Name from the TLS ClientHello (SNI); domain rules apply to it"
+	case types.NameSourceHTTPHost:
+		return "host", "Name from the HTTP request (Host header or absolute URL); domain rules apply to it"
+	case types.NameSourceDNSQuery:
+		return "dns", "Name queried in this DNS request"
+	case types.NameSourceDNSAnswer:
+		return "dns", "Name from an earlier DNS answer for this IP; shown only, domain rules did not apply to it"
+	}
+	return "", ""
 }

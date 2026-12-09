@@ -198,7 +198,7 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 				<span class="policy-form__label">Allow HTTPS domains</span>
 				<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" style={ inputStyle }/>
 			</label>
-			<span class="policy-form__hint">TLS SNI names on tcp/443, comma separated: exact names, or *.example.com for example.com and every name under it.</span>
+			<span class="policy-form__hint">Names, comma separated, matched on the TLS SNI (tcp/443) and the HTTP Host (tcp/80): exact names, or *.example.com for example.com and every name under it.</span>
 			<label class="policy-form__field">
 				<span class="policy-form__label">Allow ports</span>
 				<input name="ports" value={ joinPorts(o.Ports) } placeholder="53, 443" style={ inputStyle }/>
@@ -217,7 +217,7 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 				<span class="policy-form__label">Deny HTTPS domains</span>
 				<input name="denied_domains" value={ strings.Join(o.DeniedDomains, ", ") } placeholder="gist.github.com, *.example.net" style={ inputStyle }/>
 			</label>
-			<span class="policy-form__hint">Exact names or *.example.com, checked against the TLS SNI on tcp/443.</span>
+			<span class="policy-form__hint">Exact names or *.example.com, checked against the TLS SNI on tcp/443 and the HTTP Host on tcp/80.</span>
 			<label class="policy-form__field">
 				<span class="policy-form__label">Deny ports</span>
 				<input name="denied_ports" value={ joinPorts(o.DeniedPorts) } placeholder="25" style={ inputStyle }/>

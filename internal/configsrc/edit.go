@@ -10,24 +10,40 @@ import (
 	"blocky/internal/types"
 )
 
-// Target is a destination a policy can name: a TLS SNI name (on tcp/443), a
-// destination port, or a flow to an IPv4 address, port and protocol.
-// Allowing an IP target adds the address as a /32 CIDR rule, for every port;
-// Port and Proto only tell whether the flow passes by its port anyway.
+// Target is a destination a policy can name: a name (the TLS SNI on tcp/443,
+// or with Port 80 the HTTP Host on tcp/80), a destination port, or a flow to
+// an IPv4 address, port and protocol. Allowing an IP target adds the address
+// as a /32 CIDR rule, for every port; Port and Proto only tell whether the
+// flow passes by its port anyway.
 type Target struct {
 	Domain string
-	Port   int
+	Port   int // for a domain: 0 or 443 (HTTPS), or 80 (HTTP)
 	IP     netip.Addr
 	Proto  string // tcp or udp, IP targets only
 }
 
-// ParseTarget reads "domain:NAME", "port:N" or "ip:A.B.C.D:N/PROTO".
+// NamedPort is the tcp port a domain target is matched on: 443 for the SNI,
+// 80 for the HTTP Host.
+func (t Target) NamedPort() int {
+	if t.Port == 80 {
+		return 80
+	}
+	return 443
+}
+
+// ParseTarget reads "domain:NAME", "domain:NAME:80", "port:N" or
+// "ip:A.B.C.D:N/PROTO".
 func ParseTarget(s string) (Target, error) {
 	kind, v, _ := strings.Cut(s, ":")
 	switch kind {
 	case "domain":
-		if v = strings.ToLower(strings.TrimSpace(v)); v != "" {
+		v, p, hasPort := strings.Cut(strings.ToLower(strings.TrimSpace(v)), ":")
+		switch {
+		case v == "":
+		case !hasPort || p == "443":
 			return Target{Domain: v}, nil
+		case p == "80":
+			return Target{Domain: v, Port: 80}, nil
 		}
 	case "port":
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
@@ -40,11 +56,13 @@ func ParseTarget(s string) (Target, error) {
 			return Target{IP: ap.Addr(), Port: int(ap.Port()), Proto: proto}, nil
 		}
 	}
-	return Target{}, errors.New("target must be domain:NAME, port:N or ip:A.B.C.D:N/tcp|udp")
+	return Target{}, errors.New("target must be domain:NAME[:80], port:N or ip:A.B.C.D:N/tcp|udp")
 }
 
 func (t Target) String() string {
 	switch {
+	case t.Domain != "" && t.NamedPort() == 80:
+		return "domain:" + t.Domain + ":80"
 	case t.Domain != "":
 		return "domain:" + t.Domain
 	case t.IP.IsValid():
@@ -128,11 +146,11 @@ func inCIDRs(cidrs []string, ip netip.Addr) bool {
 }
 
 // Denies reports whether a deny rule drops a new flow to t, in any mode. A
-// domain target is HTTPS to that name.
+// domain target is HTTPS (or HTTP, on port 80) to that name.
 func (o Object) Denies(t Target) bool {
 	switch {
 	case t.Domain != "":
-		return anyName(o.DeniedDomains, t.Domain) || slices.Contains(o.DeniedPorts, 443)
+		return anyName(o.DeniedDomains, t.Domain) || slices.Contains(o.DeniedPorts, t.NamedPort())
 	case t.IP.IsValid() && inCIDRs(o.DeniedCIDRs, t.IP):
 		return true
 	}
@@ -165,7 +183,7 @@ func (o Object) Rule(t Target) string {
 		i := slices.IndexFunc(o.Domains, func(d string) bool { return nameMatches(d, t.Domain) })
 		return "domain " + o.Domains[i]
 	case len(o.Ports) > 0 && t.Domain != "":
-		return "port 443"
+		return "port " + strconv.Itoa(t.NamedPort())
 	case len(o.Ports) > 0:
 		return "port " + strconv.Itoa(t.Port)
 	}
@@ -177,8 +195,8 @@ func (o Object) denyRule(t Target) string {
 		if i := slices.IndexFunc(o.DeniedDomains, func(d string) bool { return nameMatches(d, t.Domain) }); i >= 0 {
 			return "deny domain " + o.DeniedDomains[i]
 		}
-		if slices.Contains(o.DeniedPorts, 443) {
-			return "deny port 443"
+		if slices.Contains(o.DeniedPorts, t.NamedPort()) {
+			return "deny port " + strconv.Itoa(t.NamedPort())
 		}
 		return ""
 	}
@@ -205,19 +223,23 @@ func (o Object) RuleFor(ev types.FlowEvent) string {
 	return ""
 }
 
-// FlowTargets lists what a policy could allow or block for ev: the SNI of
-// an HTTPS flow, the destination port and IP of the others. A DNS flow gets
-// both its queried name (for HTTPS to it) and port 53, which a port list
-// gates, but not the resolver's IP. A flow with an SNI gets no IP target: a
-// name rule covers every IP the name resolves to. Ingress gets none: it is
-// never enforced.
+// FlowTargets lists what a policy could allow or block for ev: the name of
+// an HTTPS (SNI) or HTTP (Host) flow, the destination port and IP of the
+// others. A DNS flow gets both its queried name (for HTTPS to it) and port
+// 53, which a port list gates, but not the resolver's IP. A flow with a name
+// gets no IP target: a name rule covers every IP the name resolves to.
+// Ingress gets none: it is never enforced.
 func FlowTargets(ev types.FlowEvent) []Target {
 	if ev.ContainerName == "" || !ValidName(ev.ContainerName) || ev.DstPort == 0 || ev.Ingress() {
 		return nil
 	}
 	port := Target{Port: int(ev.DstPort)}
-	named := ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53
+	web := ev.Protocol == "tcp" && (ev.DstPort == 443 || ev.DstPort == 80)
+	named := web || ev.DstPort == 53
 	t, err := ParseTarget("domain:" + ev.Name)
+	if web && ev.DstPort == 80 {
+		t.Port = 80
+	}
 	switch {
 	case named && err == nil && ev.DstPort == 53:
 		return []Target{t, port}
@@ -254,9 +276,9 @@ func (o Object) Passes(t Target) bool {
 func (o Object) passesRules(t Target) bool {
 	switch {
 	case len(o.Ports) > 0 && t.Domain != "":
-		return slices.Contains(o.Ports, 443) && (len(o.Domains) == 0 || anyName(o.Domains, t.Domain))
-	case len(o.Ports) > 0 && t.IP.IsValid() && t.Proto == "tcp" && t.Port == 443 && len(o.Domains) > 0:
-		return false // a flow without a name: the SNI check drops it
+		return slices.Contains(o.Ports, t.NamedPort()) && (len(o.Domains) == 0 || anyName(o.Domains, t.Domain))
+	case len(o.Ports) > 0 && t.IP.IsValid() && t.Proto == "tcp" && (t.Port == 443 || t.Port == 80) && len(o.Domains) > 0:
+		return false // a flow without a name: the SNI or Host check drops it
 	case len(o.Ports) > 0:
 		return slices.Contains(o.Ports, t.Port)
 	case t.Domain != "":
@@ -280,7 +302,8 @@ func (o Object) undeny(t Target) Object {
 
 // Allow returns the object with t allowed: its own deny entry is removed,
 // and t is added to the allow-list unless that already lets it through. A
-// domain also needs 443 on a port list; an IP is added as a /32. An object
+// domain also needs its port (443, or 80 for HTTP) on a port list; an IP is
+// added as a /32. An object
 // with no rules becomes an observe-mode one: allowing one destination never
 // starts blocking the others. A broader deny rule can't be lifted here.
 func (o Object) Allow(t Target) (Object, error) {
@@ -305,8 +328,8 @@ func (o Object) Allow(t Target) (Object, error) {
 		if !o.Lists(t) {
 			o.Domains = append(slices.Clone(o.Domains), t.Domain)
 		}
-		if len(o.Ports) > 0 && !slices.Contains(o.Ports, 443) {
-			o.Ports = append(slices.Clone(o.Ports), 443)
+		if len(o.Ports) > 0 && !slices.Contains(o.Ports, t.NamedPort()) {
+			o.Ports = append(slices.Clone(o.Ports), t.NamedPort())
 		}
 	case len(o.Ports) == 0 && o.HasRules():
 		return o, ErrModeChange
@@ -318,7 +341,8 @@ func (o Object) Allow(t Target) (Object, error) {
 
 // Block returns the object with t blocked. On an enforced object an allow
 // entry of its own is removed when that is enough (removing the last domain
-// also removes 443, which would otherwise pass any SNI); otherwise, and in
+// also removes the target's port, 443 or 80, which would otherwise pass any
+// SNI or Host); otherwise, and in
 // observe mode, t gets a deny entry: a domain by name, an IP as a /32 (every
 // port), a port for every destination.
 func (o Object) Block(t Target) (Object, error) {
@@ -354,7 +378,7 @@ func (o Object) unlist(t Target) Object {
 		if len(o.Domains) > 0 {
 			return o
 		}
-		t = Target{Port: 443}
+		t = Target{Port: t.NamedPort()}
 	}
 	o.Ports = slices.DeleteFunc(slices.Clone(o.Ports), func(p int) bool { return p == t.Port })
 	return o

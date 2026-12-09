@@ -14,14 +14,16 @@ import (
 )
 
 // nameProbeBytes mirrors MAX_SNI_PROBE in blocky.c. Must stay in sync.
-// The kernel field stores either the TLS SNI (tcp/443) or the DNS QNAME
-// (udp/53) — userspace surfaces both as FlowEvent.Name.
+// The kernel field stores the TLS SNI (tcp/443), the HTTP Host (tcp/80) or
+// the DNS QNAME (udp/53); userspace surfaces each as FlowEvent.Name.
 const nameProbeBytes = 32
 
-// sniTrunc and sniLenMask mirror SNI_TRUNC and SNI_LEN_MASK: a flow event's
-// name is the tail of a longer SNI.
+// sniTrunc, sniLenMask and nameHTTP mirror SNI_TRUNC, SNI_LEN_MASK and
+// NAME_HTTP: a flow event's name is the tail of a longer name, or an HTTP
+// Host rather than an SNI.
 const (
 	sniTrunc   = 0x80
+	nameHTTP   = 0x40
 	sniLenMask = 0x3f
 )
 
@@ -51,6 +53,10 @@ const (
 	reasonPortDenied       uint8 = 15
 	reasonCIDRDenied       uint8 = 16
 	reasonIngress          uint8 = 17
+	reasonHostAllowed      uint8 = 18
+	reasonHostBlocked      uint8 = 19
+	reasonHostDenied       uint8 = 20
+	reasonHTTPParseFailed  uint8 = 21
 )
 
 // kernelFlowEvent mirrors struct flow_event_t in blocky.c.
@@ -247,6 +253,14 @@ func toFlowEvent(k *kernelFlowEvent) types.FlowEvent {
 		if k.NameLen&sniTrunc != 0 {
 			out.Name = types.TruncatedName + out.Name
 		}
+		switch {
+		case k.NameLen&nameHTTP != 0:
+			out.NameSource = types.NameSourceHTTPHost
+		case k.Reason == reasonDNSExempt:
+			out.NameSource = types.NameSourceDNSQuery
+		default:
+			out.NameSource = types.NameSourceSNI
+		}
 	}
 	return out
 }
@@ -324,6 +338,14 @@ func reasonFromKernel(r uint8) types.Reason {
 		return types.ReasonCIDRDenied
 	case reasonIngress:
 		return types.ReasonIngress
+	case reasonHostAllowed:
+		return types.ReasonHostAllowed
+	case reasonHostBlocked:
+		return types.ReasonHostBlocked
+	case reasonHostDenied:
+		return types.ReasonHostDenied
+	case reasonHTTPParseFailed:
+		return types.ReasonHTTPParseFailed
 	default:
 		return types.ReasonNoPolicy
 	}

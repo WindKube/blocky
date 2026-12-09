@@ -15,18 +15,22 @@ import (
 
 func dom(d string) Target { return Target{Domain: d} }
 func port(p int) Target   { return Target{Port: p} }
+func web(d string) Target { return Target{Domain: d, Port: 80} }
 func ip(s string, p int) Target {
 	return Target{IP: netip.MustParseAddr(s), Port: p, Proto: "tcp"}
 }
 
 func TestParseTarget(t *testing.T) {
 	for in, want := range map[string]Target{"domain:API.Example.com": dom("api.example.com"), "port:8080": port(8080),
-		"ip:10.0.0.1:5432/tcp": ip("10.0.0.1", 5432)} {
+		"ip:10.0.0.1:5432/tcp": ip("10.0.0.1", 5432), "domain:a.com:80": web("a.com")} {
 		if got, err := ParseTarget(in); err != nil || got != want || got.String() != strings.ToLower(in) {
 			t.Errorf("ParseTarget(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4", "ip:1.2.3.4:80", "ip:1.2.3.4:0/tcp", "ip:1.2.3.4:80/icmp", "ip:[::1]:80/tcp"} {
+	if got, err := ParseTarget("domain:a.com:443"); err != nil || got != dom("a.com") {
+		t.Errorf("ParseTarget(domain:a.com:443) = %v, %v", got, err)
+	}
+	for _, in := range []string{"", "domain:", "port:0", "port:65536", "port:x", "ip:1.2.3.4", "ip:1.2.3.4:80", "ip:1.2.3.4:0/tcp", "ip:1.2.3.4:80/icmp", "ip:[::1]:80/tcp", "domain:a.com:22", "domain::80"} {
 		if _, err := ParseTarget(in); err == nil {
 			t.Errorf("ParseTarget(%q): no error", in)
 		}
@@ -79,6 +83,18 @@ func TestPasses(t *testing.T) {
 		{Object{CIDRs: []string{"10.0.0.0/8"}, DeniedCIDRs: []string{"10.0.0.0/24"}}, ip("10.1.0.9", 22), true},
 		{Object{CIDRs: []string{"10.0.0.0/8"}, DeniedPorts: []int{22}}, ip("10.1.0.9", 22), false},
 		{Object{Ports: []int{443}, DeniedPorts: []int{443}}, dom("a.com"), false},
+		{legacy, web("a.com"), true},
+		{legacy, web("b.com"), false},
+		{both, web("a.com"), false},
+		{Object{Domains: []string{"a.com"}, Ports: []int{80}}, web("a.com"), true},
+		{Object{Domains: []string{"a.com"}, Ports: []int{80}}, web("b.com"), false},
+		{Object{Domains: []string{"a.com"}, Ports: []int{80}}, dom("a.com"), false},
+		{Object{Ports: []int{80}}, web("b.com"), true},
+		{Object{Ports: []int{80}, DeniedPorts: []int{80}}, web("a.com"), false},
+		{Object{Ports: []int{443}, DeniedPorts: []int{80}}, dom("a.com"), true},
+		{Object{Observe: true, DeniedDomains: []string{"*.evil.com"}}, web("x.evil.com"), false},
+		{Object{Domains: []string{"a.com"}, Ports: []int{80}}, ip("10.0.0.1", 80), false},
+		{Object{Ports: []int{80}}, ip("10.0.0.1", 80), true},
 	} {
 		if got := c.o.Passes(c.t); got != c.want {
 			t.Errorf("%+v.Passes(%v) = %v, want %v", c.o, c.t, got, c.want)
@@ -99,6 +115,10 @@ func TestAllowBlock(t *testing.T) {
 		{"first port allow", Object{}, true, port(8080), Object{Ports: []int{8080}, Observe: true}, nil},
 		{"allow domain", Object{Domains: []string{"a.com"}}, true, dom("b.com"), Object{Domains: []string{"a.com", "b.com"}}, nil},
 		{"allow domain adds 443", Object{Ports: []int{8080}}, true, dom("a.com"), Object{Domains: []string{"a.com"}, Ports: []int{8080, 443}}, nil},
+		{"allow http domain adds 80", Object{Domains: []string{"a.com"}, Ports: []int{443}}, true, web("b.com"), Object{Domains: []string{"a.com", "b.com"}, Ports: []int{443, 80}}, nil},
+		{"allow http domain in legacy mode", Object{Domains: []string{"a.com"}}, true, web("b.com"), Object{Domains: []string{"a.com", "b.com"}}, nil},
+		{"block last http domain drops 80", Object{Domains: []string{"a.com"}, Ports: []int{80, 8080}}, false, web("a.com"), Object{Ports: []int{8080}}, nil},
+		{"block http domain passing by port denies", Object{Ports: []int{80}}, false, web("a.com"), Object{Ports: []int{80}, DeniedDomains: []string{"a.com"}}, nil},
 		{"allow passing is a no-op", Object{Ports: []int{443}}, true, dom("a.com"), Object{Ports: []int{443}}, nil},
 		{"allow port", Object{Ports: []int{443}}, true, port(8080), Object{Ports: []int{443, 8080}}, nil},
 		{"allow port in legacy mode", Object{Domains: []string{"a.com"}}, true, port(8080), Object{Domains: []string{"a.com"}}, ErrModeChange},

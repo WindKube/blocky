@@ -49,7 +49,7 @@ const (
 const OtherHost = "other destinations"
 
 const (
-	schemaVersion    = 1
+	schemaVersion    = 2
 	flushInterval    = 5 * time.Second
 	pruneInterval    = 10 * time.Minute
 	minuteRetention  = 2 * time.Hour
@@ -88,6 +88,7 @@ type pending struct {
 	first, last                int64
 	verdict                    string
 	reason                     types.Reason
+	source                     types.NameSource
 	ip                         string
 }
 
@@ -170,6 +171,7 @@ CREATE TABLE dests (
 	last_seen INTEGER NOT NULL,
 	verdict TEXT NOT NULL,
 	reason TEXT NOT NULL,
+	name_source TEXT NOT NULL,
 	UNIQUE (container, direction, host, port, proto, reply)
 );
 CREATE INDEX dests_host ON dests (host);
@@ -313,7 +315,7 @@ func (s *Store) Observe(ev types.FlowEvent) {
 	}
 	p.first = min(p.first, sec)
 	if sec >= p.last {
-		p.last, p.verdict, p.reason = sec, verdict, ev.Reason
+		p.last, p.verdict, p.reason, p.source = sec, verdict, ev.Reason, ev.NameSource
 		if ev.DstIP != "" {
 			p.ip = ev.DstIP
 		}
@@ -413,8 +415,10 @@ func (s *Store) flush(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE dests SET ips = ?,
 			verdict = CASE WHEN ? >= last_seen THEN ? ELSE verdict END,
 			reason = CASE WHEN ? >= last_seen THEN ? ELSE reason END,
+			name_source = CASE WHEN ? >= last_seen THEN ? ELSE name_source END,
 			last_seen = MAX(last_seen, ?), first_seen = MIN(first_seen, ?) WHERE id = ?`,
-			strings.Join(d.ips, " "), p.last, p.verdict, p.last, string(p.reason), p.last, p.first, d.id); err != nil {
+			strings.Join(d.ips, " "), p.last, p.verdict, p.last, string(p.reason), p.last, string(p.source),
+			p.last, p.first, d.id); err != nil {
 			s.forget(newDests)
 			return err
 		}
@@ -484,9 +488,10 @@ func (s *Store) dest(ctx context.Context, tx *sql.Tx, k destKey, p *pending, add
 			continue
 		}
 		if err := tx.QueryRowContext(ctx, `INSERT INTO dests
-			(container, direction, host, kind, port, proto, reply, ips, first_seen, last_seen, verdict, reason)
-			VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?) RETURNING id`,
-			k.container, k.dir, k.host, kind, k.port, k.proto, k.reply, p.first, p.last, p.verdict, string(p.reason)).Scan(&d.id); err != nil {
+			(container, direction, host, kind, port, proto, reply, ips, first_seen, last_seen, verdict, reason, name_source)
+			VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?) RETURNING id`,
+			k.container, k.dir, k.host, kind, k.port, k.proto, k.reply, p.first, p.last, p.verdict, string(p.reason),
+			string(p.source)).Scan(&d.id); err != nil {
 			return nil, err
 		}
 		if kind != KindOther {

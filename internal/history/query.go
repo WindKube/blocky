@@ -150,6 +150,9 @@ type Destination struct {
 	Counts
 	Verdict string       `json:"verdict" enum:"allowed,blocked,observed" doc:"Verdict of the last flow"`
 	Reason  types.Reason `json:"reason" doc:"Kernel reason of the last flow"`
+	// NameSource is where the last flow's name came from (empty for an
+	// address).
+	NameSource types.NameSource `json:"name_source,omitempty" enum:"sni,http-host,dns-query,dns-answer"`
 }
 
 // Filter narrows a destination list.
@@ -172,7 +175,7 @@ func (s *Store) Destinations(ctx context.Context, container string, r Range, f F
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT d.direction, d.host, d.kind, d.port, d.proto, d.reply, d.ips,
-		d.first_seen, d.last_seen, d.verdict, d.reason, SUM(t.allowed), SUM(t.blocked), SUM(t.observed)
+		d.first_seen, d.last_seen, d.verdict, d.reason, d.name_source, SUM(t.allowed), SUM(t.blocked), SUM(t.observed)
 		FROM dests d JOIN `+sp.table+` t ON t.dest = d.id
 		WHERE d.container = ? AND (? = '' OR d.direction = ?) AND d.host LIKE ? ESCAPE '\' AND t.ts >= ?
 		GROUP BY d.id ORDER BY d.last_seen DESC, d.host, d.port LIMIT ?`,
@@ -187,7 +190,7 @@ func (s *Store) Destinations(ctx context.Context, container string, r Range, f F
 		var ips string
 		var first, last int64
 		if err := rows.Scan(&d.Direction, &d.Host, &d.Kind, &d.Port, &d.Proto, &d.Reply, &ips, &first, &last,
-			&d.Verdict, &d.Reason, &d.Allowed, &d.Blocked, &d.Observed); err != nil {
+			&d.Verdict, &d.Reason, &d.NameSource, &d.Allowed, &d.Blocked, &d.Observed); err != nil {
 			return nil, err
 		}
 		d.IPs = fields(ips)
@@ -306,6 +309,8 @@ type ContainerUse struct {
 	Counts
 	Verdict string       `json:"verdict" enum:"allowed,blocked,observed"`
 	Reason  types.Reason `json:"reason"`
+	// NameSource is where the last flow's name came from.
+	NameSource types.NameSource `json:"name_source,omitempty" enum:"sni,http-host,dns-query,dns-answer"`
 }
 
 // HostStats is one host's traffic over a range, across containers.
@@ -353,7 +358,7 @@ func (s *Store) HostStats(ctx context.Context, host, dir string, r Range) (HostS
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT d.container, d.direction, d.port, d.proto, d.reply, d.ips,
-		d.first_seen, d.last_seen, d.verdict, d.reason, SUM(t.allowed), SUM(t.blocked), SUM(t.observed)
+		d.first_seen, d.last_seen, d.verdict, d.reason, d.name_source, SUM(t.allowed), SUM(t.blocked), SUM(t.observed)
 		FROM dests d JOIN `+sp.table+` t ON t.dest = d.id
 		WHERE d.host = ? AND d.kind != ? AND (? = '' OR d.direction = ?) AND t.ts >= ?
 		GROUP BY d.id ORDER BY d.container, d.port, d.proto`,
@@ -374,7 +379,7 @@ func (s *Store) HostStats(ctx context.Context, host, dir string, r Range) (HostS
 		var ips string
 		var first, last int64
 		if err := rows.Scan(&u.Container, &u.Direction, &u.Port, &u.Proto, &u.Reply, &ips, &first, &last,
-			&u.Verdict, &u.Reason, &u.Allowed, &u.Blocked, &u.Observed); err != nil {
+			&u.Verdict, &u.Reason, &u.NameSource, &u.Allowed, &u.Blocked, &u.Observed); err != nil {
 			return HostStats{}, err
 		}
 		u.FirstSeen, u.LastSeen = time.Unix(first, 0).UTC(), time.Unix(last, 0).UTC()

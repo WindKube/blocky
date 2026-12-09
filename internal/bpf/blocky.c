@@ -1,6 +1,7 @@
 //go:build ignore
 
-// blocky BPF program — TC clsact egress filter for per-container SNI policy.
+// blocky BPF program — TC clsact egress filter for per-container name (TLS SNI,
+// HTTP Host), port and CIDR policy.
 //
 // Map design (storing names as VALUES, not embedded in KEYS, keeps loops simple):
 //   policy_meta[ifindex]              = {mode, n_exact, n_suffix, n_ports, observe, n_cidrs, gen}
@@ -78,6 +79,10 @@
 #define REASON_PORT_DENIED        15
 #define REASON_CIDR_DENIED        16
 #define REASON_INGRESS            17
+#define REASON_HOST_ALLOWED       18
+#define REASON_HOST_BLOCKED       19
+#define REASON_HOST_DENIED        20
+#define REASON_HTTP_PARSE_FAILED  21
 
 /* Deny rules live in the same maps as allow rules, keyed by gen | GEN_DENY.
  * Gens come from a counter that never gets near bit 31. */
@@ -87,6 +92,8 @@
  * MAX_NAME_LEN: the buffer then holds its last NAME_BUF_LEN bytes. */
 #define SNI_TRUNC    0x80
 #define SNI_LEN_MASK 0x3f
+/* Set in a flow event's sni_len when the name is an HTTP Host, not an SNI. */
+#define NAME_HTTP    0x40
 
 #define MATCH_NONE  0
 #define MATCH_ALLOW 1
@@ -747,6 +754,235 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
 #undef LD_U8
 #undef LD_U16
 
+/* HTTP/1.x name of the first request on a tcp/80 flow: the authority of an
+ * absolute-form target ("GET http://host/ ...", which a server must prefer
+ * over Host) or of an authority-form one (CONNECT host:port), else the first
+ * Host header. Port and userinfo are dropped, the name is lowercased. Only
+ * the first HTTP_SCAN_LEN bytes of the first segment are read (no
+ * reassembly): a name outside them is a parse failure. */
+#define HTTP_SCAN_LEN   1024
+#define HTTP_SCAN_MASK  (HTTP_SCAN_LEN - 1)
+#define HTTP_METHOD_MAX 16
+
+#define HS_METHOD    0 /* request method token */
+#define HS_TARGET    1 /* first byte of the request target */
+#define HS_SCHEME    2 /* "http://" or "https://" of an absolute target */
+#define HS_AUTH      3 /* host of an authority (target or Host value) */
+#define HS_AUTH_PORT 4 /* after ':' in an authority: port, or userinfo up to '@' */
+#define HS_LINE      5 /* rest of a line that doesn't matter */
+#define HS_HDR       6 /* header name, matched against "host:" */
+#define HS_HOST_OWS  7 /* whitespace before the Host value */
+
+#define HTTP_MORE  0
+#define HTTP_FOUND 1
+#define HTTP_NONE  2
+
+struct http_ctx_t {
+    __u8 buf[HTTP_SCAN_LEN];
+    char out[NAME_BUF_LEN]; /* name byte i at i & NAME_BUF_MASK: keeps the tail */
+    __u32 len;              /* bytes loaded into buf */
+    __u32 pos;
+    __u32 written; /* name bytes seen, may exceed NAME_BUF_LEN */
+    __u32 mark;    /* start of the request target, where HS_SCHEME rewinds to */
+    __u8 state;
+    __u8 idx; /* bytes matched of "http://" or "host:" */
+    __u8 done;
+    __u8 _pad;
+};
+
+/* Per-CPU like the other walkers, so http_cb's states converge. */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __type(key, __u32);
+    __type(value, struct http_ctx_t);
+    __uint(max_entries, 1);
+} http_scratch SEC(".maps");
+
+static __always_inline __u8 http_lower(__u8 b)
+{
+    return (b >= 'A' && b <= 'Z') ? b + 32 : b;
+}
+
+/* One authority byte. A '\\' ends the host too: some URL parsers read it as
+ * '/'. Any other byte outside printable ASCII fails the parse. */
+static __always_inline long http_auth(struct http_ctx_t *c, __u8 b)
+{
+    if (b == '@') {
+        c->written = 0;
+        c->state = HS_AUTH;
+        return 0;
+    }
+    if (b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '/' || b == '?' || b == '#' ||
+        b == '\\') {
+        c->done = c->written > 0 ? HTTP_FOUND : HTTP_NONE;
+        return 1;
+    }
+    if (b < ' ' || b >= 0x7f) {
+        c->done = HTTP_NONE; /* a cut name could match a rule the server never sees */
+        return 1;
+    }
+    if (c->state == HS_AUTH_PORT) return 0;
+    if (b == ':') {
+        c->state = HS_AUTH_PORT;
+        return 0;
+    }
+    if (b == '[' && c->written == 0) {
+        c->done = HTTP_NONE; /* IPv6 literal: not a name */
+        return 1;
+    }
+    c->out[c->written & NAME_BUF_MASK] = (char)http_lower(b);
+    c->written++;
+    return 0;
+}
+
+static long http_cb(__u32 index __unused, void *arg __unused)
+{
+    __u32 zero = 0;
+    struct http_ctx_t *c = bpf_map_lookup_elem(&http_scratch, &zero);
+    if (!c || c->done) return 1;
+    __u32 pos = c->pos;
+    if (pos >= c->len || pos >= HTTP_SCAN_LEN) {
+        c->done = HTTP_NONE;
+        return 1;
+    }
+    __u8 b = c->buf[pos & HTTP_SCAN_MASK];
+    __u8 l = http_lower(b);
+    __u8 idx = c->idx;
+    c->pos = pos + 1;
+
+    switch (c->state) {
+    case HS_METHOD:
+        if (b >= 'A' && b <= 'Z' && idx < HTTP_METHOD_MAX) {
+            c->idx = idx + 1;
+            return 0;
+        }
+        if (b == ' ' && idx > 0) {
+            c->state = HS_TARGET;
+            c->mark = pos + 1;
+            return 0;
+        }
+        break;
+    case HS_TARGET:
+        if (b == '/' || b == '*') {
+            c->state = HS_LINE;
+            return 0;
+        }
+        if (l == 'h') {
+            c->state = HS_SCHEME;
+            c->idx = 1;
+            return 0;
+        }
+        c->state = HS_AUTH;
+        return http_auth(c, b);
+    case HS_SCHEME: {
+        /* idx: 1-3 "ttp", 4 's' or ':', 5 ':' after "https", 6-7 "//" */
+        __u8 next = 0;
+        if ((idx == 1 || idx == 2) && l == 't')
+            next = idx + 1;
+        else if (idx == 3 && l == 'p')
+            next = 4;
+        else if (idx == 4 && l == 's')
+            next = 5;
+        else if ((idx == 4 || idx == 5) && b == ':')
+            next = 6;
+        else if (idx == 6 && b == '/')
+            next = 7;
+        else if (idx == 7 && b == '/') {
+            c->state = HS_AUTH;
+            return 0;
+        }
+        if (next) {
+            c->idx = next;
+            return 0;
+        }
+        /* Not a scheme: the target is an authority from its first byte. */
+        c->state = HS_AUTH;
+        c->pos = c->mark;
+        return 0;
+    }
+    case HS_AUTH:
+    case HS_AUTH_PORT:
+        return http_auth(c, b);
+    case HS_LINE:
+        if (b == '\n') {
+            c->state = HS_HDR;
+            c->idx = 0;
+        }
+        return 0;
+    case HS_HDR: {
+        if (b == '\n') {
+            if (idx == 0) break; /* bare LF ends the headers */
+            c->idx = 0;
+            return 0;
+        }
+        if (idx == 0 && b == '\r') break; /* blank line: no Host header */
+        /* "host:" one byte per idx, little end first */
+        __u8 want = (__u8)(0x3a74736f68ULL >> ((idx & 7) * 8));
+        if (l != want) {
+            c->state = HS_LINE;
+            return 0;
+        }
+        if (idx == 4) {
+            c->state = HS_HOST_OWS;
+            return 0;
+        }
+        c->idx = idx + 1;
+        return 0;
+    }
+    case HS_HOST_OWS:
+        if (b == ' ' || b == '\t') return 0;
+        c->state = HS_AUTH;
+        return http_auth(c, b);
+    default:
+        break;
+    }
+    c->done = HTTP_NONE;
+    return 1;
+}
+
+/* Fills out like parse_sni: a name over MAX_NAME_LEN is its last
+ * NAME_BUF_LEN bytes with SNI_TRUNC in *out_len. avail is the segment's
+ * payload length. */
+static __always_inline int parse_http_host(struct __sk_buff *skb, __u32 payload_off, __u32 avail,
+                                           char *out, __u8 *out_len)
+{
+    __u32 zero = 0;
+    struct http_ctx_t *c = bpf_map_lookup_elem(&http_scratch, &zero);
+    if (!c) return -1;
+    if (avail == 0) return -1;
+    /* The helper length is (n - 1) masked, plus 1: [1, HTTP_SCAN_LEN] by
+     * construction. Bound checks on n itself don't survive spills and older
+     * verifiers (6.6) don't turn n != 0 into a lower bound. The barrier keeps
+     * clang from folding the mask away. */
+    __u64 n1 = (avail > HTTP_SCAN_LEN ? HTTP_SCAN_LEN : avail) - 1;
+    asm volatile("" : "+r"(n1));
+    n1 &= HTTP_SCAN_MASK;
+    if (bpf_skb_load_bytes(skb, payload_off, c->buf, n1 + 1) < 0) return -1;
+    __builtin_memset(c->out, 0, NAME_BUF_LEN);
+    c->len = (__u32)n1 + 1;
+    c->pos = 0;
+    c->written = 0;
+    c->mark = 0;
+    c->state = HS_METHOD;
+    c->idx = 0;
+    c->done = HTTP_MORE;
+    /* Each call reads one byte; HS_SCHEME rewinds at most 7 bytes, once. */
+    bpf_loop(HTTP_SCAN_LEN + 8, http_cb, NULL, 0);
+    if (c->done != HTTP_FOUND) return -1;
+    __u32 w = c->written;
+    if (w == 0) return -1;
+    if (w <= MAX_NAME_LEN) {
+        __builtin_memcpy(out, c->out, NAME_BUF_LEN);
+        *out_len = (__u8)w;
+        return 0;
+    }
+    for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
+        out[i] = c->out[(w + i) & NAME_BUF_MASK];
+    }
+    *out_len = NAME_BUF_LEN | SNI_TRUNC;
+    return 0;
+}
+
 /* Matcher state. Rules are walked deny first, so the first match decides:
  * deny exact, deny suffix, allow exact, allow suffix. It lives in a per-CPU
  * map like the DNS walkers, so the bpf_loop callback sees unknown scalars
@@ -940,6 +1176,7 @@ int blocky_egress(struct __sk_buff *skb)
     __u32 sip = ip->saddr;
     __u32 dip = ip->daddr;
     __u8 proto = ip->protocol;
+    __u32 ip_len = bpf_ntohs(ip->tot_len);
     __u16 sport = 0, dport = 0;
     __u32 tcp_hlen = 0;
     int tcp_syn = 0; /* SYN without ACK: a new connection */
@@ -1006,11 +1243,13 @@ int blocky_egress(struct __sk_buff *skb)
     __u32 allow_names = (__u32)m->n_exact + m->n_suffix;
     __u32 deny_names = (__u32)m->n_deny_exact + m->n_deny_suffix;
     int tls443 = (proto == IPPROTO_TCP && dport == 443);
+    int http80 = (proto == IPPROTO_TCP && dport == 80);
+    int named = tls443 || http80; /* names apply: SNI on 443, Host on 80 */
 
     /* A CIDR rule allows any flow to its range, before the port gate and
-     * SNI. DNS queries still go on to the QNAME parser below, and HTTPS goes
-     * on to the SNI check when a name is denied. */
-    if (cidr_ok && !is_dns_query && !(tls443 && deny_names > 0)) {
+     * the name check. DNS queries still go on to the QNAME parser below, and
+     * HTTPS and HTTP go on to the name check when a name is denied. */
+    if (cidr_ok && !is_dns_query && !(named && deny_names > 0)) {
         emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_CIDR_ALLOWED, 0, 0);
         ct_put(&ck, VERDICT_ALLOW);
         return TC_ACT_OK;
@@ -1035,7 +1274,7 @@ int blocky_egress(struct __sk_buff *skb)
             return TC_ACT_SHOT;
         }
     } else if (!cidr_ok) {
-        /* Legacy mode rejects anything that isn't DNS or TCP/443. DNS is
+        /* Legacy mode rejects anything that isn't DNS, TCP/443 or TCP/80. DNS is
          * exempt only towards the container's own resolvers, or port 53
          * would carry any protocol to any host. The DNS branches fall
          * through to the per-protocol emit blocks below. */
@@ -1049,9 +1288,10 @@ int blocky_egress(struct __sk_buff *skb)
                 return TC_ACT_SHOT;
             }
         }
-        /* Without allowed names (a CIDR-only policy) HTTPS is not exempt. */
-        int is_https = tls443 && (allow_names > 0 || m->observe);
-        if (!is_dns && !is_https) {
+        /* Without allowed names (a CIDR-only policy) HTTPS and HTTP are not
+         * exempt. */
+        int by_name = named && (allow_names > 0 || m->observe);
+        if (!is_dns && !by_name) {
             if (m->observe) {
                 emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
                      0);
@@ -1084,54 +1324,70 @@ int blocky_egress(struct __sk_buff *skb)
         return TC_ACT_OK;
     }
 
-    /* TCP/443 with a non-empty domain list ⇒ SNI matching applies. We also
-     * parse SNI in observe-only mode so the dashboard sees which domains a
-     * container is talking to even though every flow is allowed. A flow the
-     * port gate or a CIDR already allowed only goes through the deny names;
-     * without a parsable SNI it keeps that verdict. */
-    int sni_active = tls443 && (allow_names > 0 || deny_names > 0 || m->observe);
+    /* TCP/443 (SNI) and TCP/80 (HTTP Host) with a non-empty domain list ⇒
+     * name matching applies. We also parse in observe-only mode so the
+     * dashboard sees which domains a container is talking to even though
+     * every flow is allowed. A flow the port gate or a CIDR already allowed
+     * only goes through the deny names; without a readable name it keeps
+     * that verdict. */
+    int name_active = named && (allow_names > 0 || deny_names > 0 || m->observe);
     int passed = m->observe || cidr_ok || allow_names == 0;
     __u8 pass_reason = cidr_ok ? REASON_CIDR_ALLOWED : REASON_PORT_ALLOWED;
-    if (sni_active) {
+    if (name_active) {
         __u32 payload_off = sizeof(struct ethhdr) + ip_hlen + tcp_hlen;
-        /* SYN/ACK/FIN with no TLS payload: pass, marking the flow pending
-         * so the next (ClientHello) packet runs the full pipeline. The entry
-         * also stops blocky_response from taking a flow the container opened
-         * (e.g. a simultaneous-open SYN back through NAT) for an inbound one. */
-        if (skb->len < payload_off + 5u) {
+        /* skb->len can carry link-layer padding; tot_len is the IP packet
+         * (0 for a GSO packet over 64 KiB: then trust skb->len). */
+        __u32 avail = skb->len > payload_off ? skb->len - payload_off : 0;
+        __u32 hdrs = ip_hlen + tcp_hlen;
+        if (ip_len >= hdrs && ip_len - hdrs < avail) avail = ip_len - hdrs;
+        /* SYN/ACK/FIN with no payload: pass, marking the flow pending so the
+         * next (ClientHello or request) packet runs the full pipeline. The
+         * entry also stops blocky_response from taking a flow the container
+         * opened (e.g. a simultaneous-open SYN back through NAT) for an
+         * inbound one. */
+        if (avail < 5u) {
             ct_put_flags(&ck, VERDICT_PENDING, tcp_syn ? BPF_ANY : BPF_NOEXIST);
             return TC_ACT_OK;
         }
-        char sni_buf[NAME_BUF_LEN] = {0};
-        __u8 sni_len = 0;
-        int rc = parse_sni(skb, payload_off, sni_buf, &sni_len);
-        if (rc != 0 || sni_len == 0) {
+        char name[NAME_BUF_LEN] = {0};
+        __u8 name_len = 0;
+        int rc;
+        if (http80) {
+            rc = parse_http_host(skb, payload_off, avail, name, &name_len);
+        } else {
+            rc = parse_sni(skb, payload_off, name, &name_len);
+        }
+        if (rc != 0 || name_len == 0) {
             if (passed) {
                 emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, pass_reason, 0, 0);
                 ct_put(&ck, VERDICT_ALLOW);
                 return TC_ACT_OK;
             }
-            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_TLS_PARSE_FAILED, 0,
-                 0);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY,
+                 http80 ? REASON_HTTP_PARSE_FAILED : REASON_TLS_PARSE_FAILED, 0, 0);
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
-        int r = match_sni(m, sni_buf, sni_len);
+        int r = match_sni(m, name, name_len);
+        __u8 ev_len = name_len | (http80 ? NAME_HTTP : 0);
         if (r == MATCH_DENY) {
             ct_put(&ck, VERDICT_DENY);
-            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_SNI_DENIED, sni_buf,
-                 sni_len);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY,
+                 http80 ? REASON_HOST_DENIED : REASON_SNI_DENIED, name, ev_len);
             return TC_ACT_SHOT;
         }
         if (r == MATCH_ALLOW || passed) {
-            __u8 reason = (r == MATCH_ALLOW || m->observe) ? REASON_SNI_ALLOWED : pass_reason;
+            __u8 reason = pass_reason;
+            if (r == MATCH_ALLOW || m->observe) {
+                reason = http80 ? REASON_HOST_ALLOWED : REASON_SNI_ALLOWED;
+            }
             ct_put(&ck, VERDICT_ALLOW);
-            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, reason, sni_buf, sni_len);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, reason, name, ev_len);
             return TC_ACT_OK;
         }
         ct_put(&ck, VERDICT_DENY);
-        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_SNI_BLOCKED, sni_buf,
-             sni_len);
+        emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY,
+             http80 ? REASON_HOST_BLOCKED : REASON_SNI_BLOCKED, name, ev_len);
         return TC_ACT_SHOT;
     }
 

@@ -234,6 +234,9 @@ templ DestTable(dir string, rows []DestRow) {
 								} else {
 									<span class="domain__name">{ r.Host }</span>
 								}
+								if r.Kind == history.KindDomain {
+									@components.NameSourceBadge(r.NameSource)
+								}
 								if r.Kind == history.KindDomain && len(r.IPs) > 0 {
 									<span class="mono faint hist__ips" title={ joinIPs(r.IPs) }>{ r.IPs[len(r.IPs)-1] }</span>
 								}

@@ -86,7 +86,7 @@ func (h *Handler) action(cur configsrc.Object, found bool, t configsrc.Target, a
 		a.Title = "Remove " + label + " from the allow-list"
 	}
 	if cur.Enforced() {
-		a.Confirm = cur.Name + "'s policy is enforced: changing it cuts the container's open HTTPS (tcp/443) connections."
+		a.Confirm = cur.Name + "'s policy is enforced: changing it cuts the container's open HTTPS (tcp/443) and HTTP (tcp/80) connections."
 		if !allow {
 			a.Confirm += " New connections to " + label + " will be dropped."
 		}

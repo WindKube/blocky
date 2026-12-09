@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,13 @@ type wantEvent struct {
 	verdict types.Verdict
 	reason  types.Reason
 	name    string
+	src     types.NameSource // checked when set
+}
+
+// host expects the name to come from the HTTP request.
+func (e *wantEvent) host() *wantEvent {
+	e.src = types.NameSourceHTTPHost
+	return e
 }
 
 type step struct {
@@ -161,6 +169,11 @@ func shortTCP(t testing.TB) []byte {
 type tlsExt struct {
 	typ  uint16
 	body []byte
+}
+
+// httpGet is curl's request for http://host/.
+func httpGet(host string) []byte {
+	return []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: curl/8.17.0\r\nAccept: */*\r\n\r\n")
 }
 
 func sniExt(name string) tlsExt {
@@ -309,6 +322,9 @@ func checkEvent(t *testing.T, m *Manager, want *wantEvent) {
 		} else if in && (ev.SrcIP != ctrIP.String() || ev.DstIP == ctrIP.String()) {
 			t.Errorf("ingress event %s:%d -> %s:%d, want the container as source", ev.SrcIP, ev.SrcPort, ev.DstIP, ev.DstPort)
 		}
+		if want.src != "" && ev.NameSource != want.src {
+			t.Errorf("event name source = %q, want %q", ev.NameSource, want.src)
+		}
 	case <-time.After(2 * time.Second):
 		t.Errorf("no event, want %s/%s %q", want.verdict, want.reason, want.name)
 	}
@@ -359,6 +375,11 @@ func TestProgRun(t *testing.T) {
 
 	hello := func(name string) []byte { return clientHello(sniExt(name)) }
 
+	web := types.Policy{Ports: []uint16{53, 80, 443}, Exact: []string{"allowed.test"}, Suffix: []string{"wild.test"}, DenyExact: []string{"gist.wild.test"}}
+	portsDenyHost := types.Policy{Ports: []uint16{80}, DenyExact: []string{"blocked.test"}}
+	longHost := "release-assets.cdn-host.wild.test"
+	req := func(lines ...string) []byte { return []byte(strings.Join(lines, "\r\n") + "\r\n\r\n") }
+
 	tests := []struct {
 		name       string
 		policy     types.Policy
@@ -383,6 +404,47 @@ func TestProgRun(t *testing.T) {
 			},
 		},
 		{
+			name:   "http host on tcp/80",
+			policy: web,
+			steps: []step{
+				{name: "syn passes pending", pkt: tcp4(t, ctrIP, peerIP, 61000, 80, syn, nil), want: actOK},
+				{name: "allowed host", pkt: tcp4(t, ctrIP, peerIP, 61000, 80, ack, httpGet("allowed.test")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "rest of the flow via ct", pkt: tcp4(t, ctrIP, peerIP, 61000, 80, ack, req("GET /next HTTP/1.1", "Host: blocked.test")), want: actOK},
+				{name: "case, whitespace and a port", pkt: tcp4(t, ctrIP, peerIP, 61001, 80, ack, req("GET / HTTP/1.1", "hOsT: \t Allowed.TEST:8080")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "host after other headers", pkt: tcp4(t, ctrIP, peerIP, 61002, 80, ack, req("POST /x?y=1 HTTP/1.1", "User-Agent: curl/8", "X-Host: blocked.test", "Accept: */*", "Host: api.wild.test")), want: actOK, event: allow(types.ReasonHostAllowed, "api.wild.test").host()},
+				{name: "denied host under the wildcard", pkt: tcp4(t, ctrIP, peerIP, 61003, 80, ack, httpGet("gist.wild.test")), want: actShot, event: drop(types.ReasonHostDenied, "gist.wild.test").host()},
+				{name: "unlisted host", pkt: tcp4(t, ctrIP, peerIP, 61004, 80, ack, httpGet("blocked.test")), want: actShot, event: drop(types.ReasonHostBlocked, "blocked.test").host()},
+				{name: "absolute-form target beats host", pkt: tcp4(t, ctrIP, peerIP, 61005, 80, ack, req("GET http://blocked.test/p HTTP/1.1", "Host: allowed.test")), want: actShot, event: drop(types.ReasonHostBlocked, "blocked.test").host()},
+				{name: "absolute-form userinfo is not the host", pkt: tcp4(t, ctrIP, peerIP, 61006, 80, ack, req("GET http://allowed.test:x@blocked.test/ HTTP/1.1", "Host: allowed.test")), want: actShot, event: drop(types.ReasonHostBlocked, "blocked.test").host()},
+				{name: "absolute-form https with a port", pkt: tcp4(t, ctrIP, peerIP, 61007, 80, ack, req("GET HTTPS://Allowed.Test:443?q HTTP/1.1", "Host: blocked.test")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "connect authority", pkt: tcp4(t, ctrIP, peerIP, 61008, 80, ack, req("CONNECT host.wild.test:443 HTTP/1.1", "Host: blocked.test:443")), want: actOK, event: allow(types.ReasonHostAllowed, "host.wild.test").host()},
+				{name: "bare lf line ends", pkt: tcp4(t, ctrIP, peerIP, 61009, 80, ack, []byte("GET / HTTP/1.1\nHost: allowed.test\n\n")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "long host matches a wildcard by its tail", pkt: tcp4(t, ctrIP, peerIP, 61010, 80, ack, httpGet(longHost)), want: actOK, event: allow(types.ReasonHostAllowed, tail(longHost)).host()},
+				{name: "no host header", pkt: tcp4(t, ctrIP, peerIP, 61011, 80, ack, req("GET / HTTP/1.1", "Accept: */*")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "empty host", pkt: tcp4(t, ctrIP, peerIP, 61012, 80, ack, req("GET / HTTP/1.1", "Host: ")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "non-ascii byte in the host", pkt: tcp4(t, ctrIP, peerIP, 61023, 80, ack, req("GET / HTTP/1.1", "Host: allowed.test\x80.evil.test")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "ipv6 literal host", pkt: tcp4(t, ctrIP, peerIP, 61013, 80, ack, req("GET / HTTP/1.1", "Host: [fd00::7]:80")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "split request: host in a later segment", pkt: tcp4(t, ctrIP, peerIP, 61014, 80, ack, []byte("GET / HTTP/1.1\r\nUser-Agent: x\r\n")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "split request: host cut off", pkt: tcp4(t, ctrIP, peerIP, 61015, 80, ack, []byte("GET / HTTP/1.1\r\nHost: allowed.te")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "oversize: host past the scan window", pkt: tcp4(t, ctrIP, peerIP, 61016, 80, ack, req("GET /"+strings.Repeat("a", 1100)+" HTTP/1.1", "Host: allowed.test")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "host just inside the scan window", pkt: tcp4(t, ctrIP, peerIP, 61017, 80, ack, req("GET /"+strings.Repeat("a", 960)+" HTTP/1.1", "Host: allowed.test")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "tls on 80", pkt: tcp4(t, ctrIP, peerIP, 61018, 80, ack, hello("allowed.test")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "h2c prior knowledge", pkt: tcp4(t, ctrIP, peerIP, 61019, 80, ack, []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "lowercase method is not http", pkt: tcp4(t, ctrIP, peerIP, 61020, 80, ack, req("get / HTTP/1.1", "Host: allowed.test")), want: actShot, event: drop(types.ReasonHTTPParseFailed)},
+				{name: "tcp/8080 is not inspected", pkt: tcp4(t, ctrIP, peerIP, 61021, 8080, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+				{name: "sni still matched on 443", pkt: tcp4(t, ctrIP, peerIP, 61022, 443, ack, hello("api.wild.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "api.wild.test")},
+			},
+		},
+		{
+			name:   "a denied host under a port list",
+			policy: portsDenyHost,
+			steps: []step{
+				{name: "other host passes by its port", pkt: tcp4(t, ctrIP, peerIP, 61100, 80, ack, httpGet("other.test")), want: actOK, event: allow(types.ReasonPortAllowed, "other.test").host()},
+				{name: "denied host", pkt: tcp4(t, ctrIP, peerIP, 61101, 80, ack, httpGet("Blocked.Test")), want: actShot, event: drop(types.ReasonHostDenied, "blocked.test").host()},
+				{name: "no host keeps the port verdict", pkt: tcp4(t, ctrIP, peerIP, 61102, 80, ack, []byte("\x00\x01binary")), want: actOK, event: allow(types.ReasonPortAllowed)},
+			},
+		},
+		{
 			name:   "denied ports and ranges beat allowed ones",
 			policy: denyL4,
 			steps: []step{
@@ -403,7 +465,9 @@ func TestProgRun(t *testing.T) {
 				{name: "other name", pkt: tcp4(t, ctrIP, peerIP, 60201, 443, ack, hello("other.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "other.test")},
 				{name: "denied port", pkt: tcp4(t, ctrIP, peerIP, 60202, 22, syn, nil), want: actShot, event: drop(types.ReasonPortDenied)},
 				{name: "denied range", pkt: udp4(t, ctrIP, cidrIP, 60203, 123, []byte{0x1b}), want: actShot, event: drop(types.ReasonCIDRDenied)},
-				{name: "anything else", pkt: tcp4(t, ctrIP, peerIP, 60204, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "anything else", pkt: tcp4(t, ctrIP, peerIP, 60204, 8080, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "denied http host", pkt: tcp4(t, ctrIP, peerIP, 60205, 80, ack, httpGet("blocked.test")), want: actShot, event: drop(types.ReasonHostDenied, "blocked.test").host()},
+				{name: "other http host", pkt: tcp4(t, ctrIP, peerIP, 60206, 80, ack, httpGet("other.test")), want: actOK, event: allow(types.ReasonHostAllowed, "other.test").host()},
 			},
 		},
 		{
@@ -425,6 +489,8 @@ func TestProgRun(t *testing.T) {
 				{name: "other name", pkt: tcp4(t, ctrIP, cidrIP, 60401, 443, ack, hello("other.test")), want: actOK, event: allow(types.ReasonCIDRAllowed, "other.test")},
 				{name: "other port", pkt: tcp4(t, ctrIP, cidrIP, 60402, 22, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
 				{name: "https elsewhere", pkt: tcp4(t, ctrIP, peerIP, 60403, 443, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "denied http host in the range", pkt: tcp4(t, ctrIP, cidrIP, 60404, 80, ack, httpGet("www.blocked.test")), want: actShot, event: drop(types.ReasonHostDenied, "www.blocked.test").host()},
+				{name: "other http host in the range", pkt: tcp4(t, ctrIP, cidrIP, 60405, 80, ack, httpGet("other.test")), want: actOK, event: allow(types.ReasonCIDRAllowed, "other.test").host()},
 			},
 		},
 		{
@@ -453,7 +519,9 @@ func TestProgRun(t *testing.T) {
 				{name: "not tls", pkt: tcp4(t, ctrIP, peerIP, 42004, 443, ack, []byte("GET / HTTP/1.1\r\n\r\n")), want: actShot, event: drop(types.ReasonTLSParseFailed)},
 				{name: "no sni extension", pkt: tcp4(t, ctrIP, peerIP, 42005, 443, ack, clientHello(tlsExt{10, []byte{0, 2, 0, 29}})), want: actShot, event: drop(types.ReasonTLSParseFailed)},
 				{name: "sni after a post-quantum key share", pkt: tcp4(t, ctrIP, peerIP, 42006, 443, ack, clientHello(keyShareExt(), sniExt("allowed.test"))), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
-				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 42007, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "tcp/80 syn passes pending", pkt: tcp4(t, ctrIP, peerIP, 42007, 80, syn, nil), want: actOK},
+				{name: "tcp/80 allowed host", pkt: tcp4(t, ctrIP, peerIP, 42007, 80, ack, httpGet("allowed.test")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "tcp/80 blocked host", pkt: tcp4(t, ctrIP, peerIP, 42008, 80, ack, httpGet("blocked.test")), want: actShot, event: drop(types.ReasonHostBlocked, "blocked.test").host()},
 				{name: "syn re-judged after deny", pkt: tcp4(t, ctrIP, peerIP, 42002, 443, syn, nil), want: actOK},
 			},
 		},
@@ -468,7 +536,10 @@ func TestProgRun(t *testing.T) {
 				{name: "tcp/53 to another server", pkt: tcp4(t, ctrIP, peerIP, 43003, 53, syn, nil), want: actShot, event: drop(types.ReasonDNSBlocked)},
 				{name: "allowed sni", pkt: tcp4(t, ctrIP, peerIP, 43004, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
 				{name: "blocked sni", pkt: tcp4(t, ctrIP, peerIP, 43005, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "blocked.test")},
-				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 43006, 80, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+				{name: "tcp/80 syn passes pending", pkt: tcp4(t, ctrIP, peerIP, 43006, 80, syn, nil), want: actOK},
+				{name: "tcp/80 allowed host", pkt: tcp4(t, ctrIP, peerIP, 43006, 80, ack, httpGet("allowed.test")), want: actOK, event: allow(types.ReasonHostAllowed, "allowed.test").host()},
+				{name: "tcp/80 blocked host", pkt: tcp4(t, ctrIP, peerIP, 43008, 80, ack, httpGet("blocked.test")), want: actShot, event: drop(types.ReasonHostBlocked, "blocked.test").host()},
+				{name: "tcp/8080", pkt: tcp4(t, ctrIP, peerIP, 43009, 8080, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
 				{name: "udp/443", pkt: udp4(t, ctrIP, peerIP, 43007, 443, []byte{0}), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
 			},
 		},
@@ -542,7 +613,10 @@ func TestProgRun(t *testing.T) {
 			policy: observeNames,
 			steps: []step{
 				{name: "unlisted sni still passes", pkt: tcp4(t, ctrIP, peerIP, 48000, 443, ack, hello("blocked.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "blocked.test")},
-				{name: "tcp/80", pkt: tcp4(t, ctrIP, peerIP, 48001, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "tcp/80 syn passes pending", pkt: tcp4(t, ctrIP, peerIP, 48001, 80, syn, nil), want: actOK},
+				{name: "unlisted http host still passes", pkt: tcp4(t, ctrIP, peerIP, 48001, 80, ack, httpGet("blocked.test")), want: actOK, event: allow(types.ReasonHostAllowed, "blocked.test").host()},
+				{name: "not http on 80", pkt: tcp4(t, ctrIP, peerIP, 48002, 80, ack, []byte("SSH-2.0-x\r\n")), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "tcp/8080", pkt: tcp4(t, ctrIP, peerIP, 48003, 8080, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
 			},
 		},
 		{

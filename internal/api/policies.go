@@ -12,10 +12,10 @@ import (
 
 // PolicySpec is the writable part of a policy.
 type PolicySpec struct {
-	AllowedHTTPSDomains []string `json:"allowed_https_domains,omitempty" doc:"TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering." example:"www.google.com"`
+	AllowedHTTPSDomains []string `json:"allowed_https_domains,omitempty" doc:"Names allowed by TLS SNI on tcp/443 and by HTTP Host on tcp/80: exact names, or *.example.com for example.com and every name under it. Empty: no name filtering." example:"www.google.com"`
 	AllowedPorts        []int    `json:"allowed_ports,omitempty" doc:"Destination ports allowed (tcp and udp). Empty: no port filtering." minimum:"1" maximum:"65535"`
 	AllowedCIDRs        []string `json:"allowed_cidrs,omitempty" doc:"IPv4 addresses or CIDR ranges any flow to which is allowed, whatever the port or SNI. A bare address is a /32. Host bits must be zero; 0.0.0.0/0 and IPv6 are rejected." example:"10.0.0.0/8"`
-	DeniedHTTPSDomains  []string `json:"denied_https_domains,omitempty" doc:"TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too." example:"gist.github.com"`
+	DeniedHTTPSDomains  []string `json:"denied_https_domains,omitempty" doc:"Names denied by TLS SNI on tcp/443 and by HTTP Host on tcp/80, exact or *.example.com. A deny beats any allow and applies in observe mode too." example:"gist.github.com"`
 	DeniedPorts         []int    `json:"denied_ports,omitempty" doc:"Destination ports denied (tcp and udp), whatever the other rules allow." minimum:"1" maximum:"65535"`
 	DeniedCIDRs         []string `json:"denied_cidrs,omitempty" doc:"IPv4 addresses or CIDR ranges denied, whatever the other rules allow." example:"10.0.0.0/24"`
 	Observe             bool     `json:"observe,omitempty" doc:"Emit the flows the allow rules would drop instead of dropping them; deny rules still drop. A policy with no allow rules is always observe-only."`
