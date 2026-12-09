@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-//go:embed app.js map.js map.css tailwind.css vendor
+//go:embed app.js map.js map.css history.js history.css tailwind.css vendor
 var files embed.FS
 
 type asset struct {

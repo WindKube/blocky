@@ -6,7 +6,8 @@
 //   - Dashboard at  `/`              — KPI tiles + chart + donut + container
 //     list + live recent traffic + top destinations.
 //   - Containers at `/containers`    — focused container list with status
-//     filter; polled every 10s.
+//     filter; polled every 10s. `/containers/:name` is one container's
+//     traffic history: totals, chart and destinations.
 //   - Live traffic  `/traffic`       — full-screen chart + recent table +
 //     filter rail.
 //   - Map at        `/map`           — connection graph from /api/v1/graph.
@@ -38,6 +39,7 @@ import (
 	"blocky/internal/configsrc"
 	dnscache "blocky/internal/dns"
 	"blocky/internal/exclude"
+	"blocky/internal/history"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"blocky/internal/types"
@@ -60,6 +62,7 @@ type Handler struct {
 	auth  *auth.Auth
 	excl  *configsrc.ExclusionStore
 	exf   *exclude.Filter
+	hist  *history.Store
 }
 
 // New builds a Handler. All collaborators are required except a, which is
@@ -74,6 +77,8 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/", h.Index)
 	r.GET("/containers", h.ContainersPage)
 	r.GET("/containers/fragment", h.ContainersFragment)
+	r.GET("/containers/:name", h.ContainerPage)
+	r.GET("/containers/:name/destinations", h.ContainerDestinations)
 	r.GET("/traffic", h.TrafficPage)
 	r.GET("/map", h.MapPage)
 	r.GET("/dns", h.DNSPage)

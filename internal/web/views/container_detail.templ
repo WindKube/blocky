@@ -1,0 +1,265 @@
+package views
+
+import (
+	"net/url"
+
+	"blocky/internal/history"
+	"blocky/internal/types"
+	"blocky/internal/web/static"
+	"blocky/internal/web/views/components"
+)
+
+// ContainerDetailData is the payload for /containers/:name.
+type ContainerDetailData struct {
+	Meta      PageMeta
+	Name      string
+	Container types.Container
+	// Known is false for a container the reconciler doesn't track (gone or
+	// out of scope); its history is still shown.
+	Known   bool
+	History History
+	Rows    []DestRow
+}
+
+// History is the state of a history view: range, filters and the series.
+type History struct {
+	// Disabled is set when the traffic history could not be opened.
+	Disabled  bool
+	Error     string
+	Range     string
+	Direction string
+	Search    string
+	Totals    history.Counts
+	// SeriesURL is the API endpoint history.js polls for the chart.
+	SeriesURL string
+}
+
+// DestRow is one destination of a container with its allow/block controls.
+type DestRow struct {
+	history.Destination
+	Rule string
+	Ctls []components.PolicyCtl
+}
+
+// Query returns the history state as query parameters, with range set to
+// rng.
+func (h History) Query(rng string) string {
+	q := url.Values{"range": {rng}}
+	if h.Direction != "" {
+		q.Set("direction", h.Direction)
+	}
+	if h.Search != "" {
+		q.Set("search", h.Search)
+	}
+	return q.Encode()
+}
+
+// ContainerDetail is one container's past traffic: totals, a chart by
+// verdict and the destinations it reached, with allow/block controls.
+templ ContainerDetail(d ContainerDetailData) {
+	@Layout(d.Meta) {
+		<link rel="stylesheet" href={ static.URL("history.css") }/>
+		<div class="hist">
+			<div class="card">
+				<div class="card__head hist__head">
+					<div class="cont">
+						<div class="cont__icon">{ components.FirstUpper(d.Name) }</div>
+						<div class="hist__ident">
+							<span class="cont__name">{ d.Name }</span>
+							if d.Known {
+								<span class="cont__id mono">{ components.ShortID(d.Container.ID) } · { d.Container.Image }</span>
+							} else {
+								<span class="cont__id mono">not running or not watched · history only</span>
+							}
+						</div>
+					</div>
+					if d.Known {
+						@components.StatusBadge(d.Container.Status)
+						@policyMode(d.Container)
+					}
+					<div class="spacer"></div>
+					<nav class="hist__links" aria-label="Container views">
+						<a class="btn" href={ templ.SafeURL("/map?" + url.Values{"container": {d.Name}}.Encode()) }>Map</a>
+						<a class="btn" href={ templ.SafeURL("/traffic?" + url.Values{"container": {d.Name}}.Encode()) }>Live traffic</a>
+						<a class="btn" href={ templ.SafeURL("/rules") }>Rules</a>
+					</nav>
+				</div>
+			</div>
+			@historyNotice(d.History)
+			@HistoryTotals(d.History.Totals)
+			@historyChart(d.History, "Traffic of "+d.Name)
+			<div class="card">
+				<div class="card__head">
+					<div class="card__title"><span>Destinations</span></div>
+					<span class="card__sub">domains and IPs it reached or tried to reach</span>
+					<div class="spacer"></div>
+					@historyFilters(d.History, "Filter destinations")
+				</div>
+				<div
+					id="dest-table"
+					hx-get={ "/containers/" + url.PathEscape(d.Name) + "/destinations?" + d.History.Query(d.History.Range) }
+					hx-trigger="blocky-policy-changed from:body, every 30s [!document.hidden && !document.querySelector('#dest-table:hover')]"
+					hx-swap="innerHTML"
+					style="overflow-x:auto;"
+				>
+					@DestTable(d.Name, d.Rows)
+				</div>
+			</div>
+		</div>
+		<div id="policy-toast" class="toast-region" role="status" aria-live="polite"></div>
+		<script defer src={ static.URL("history.js") }></script>
+	}
+}
+
+templ policyMode(c types.Container) {
+	if !c.HasPolicy {
+		<span class="badge is-muted">no policy</span>
+	} else if c.Policy.Observe {
+		<span class="badge is-info" title="Rules are not enforced: what they would block is shown as observed">observe mode</span>
+	} else {
+		<span class="badge is-allow">enforced</span>
+	}
+}
+
+templ historyNotice(h History) {
+	if h.Disabled {
+		<div class="card hist__notice" role="alert">Traffic history is disabled: its database could not be opened. See the daemon log.</div>
+	} else if h.Error != "" {
+		<div class="card hist__notice" role="alert">{ h.Error }</div>
+	}
+}
+
+// HistoryTotals renders the allowed, blocked and observed totals.
+templ HistoryTotals(c history.Counts) {
+	<div class="kpis hist__kpis" aria-label="Totals">
+		<div class="kpi is-allow">
+			<div class="kpi__label">Allowed</div>
+			<div class="kpi__value" data-total="allowed">{ formatCount(c.Allowed) }</div>
+		</div>
+		<div class="kpi is-block">
+			<div class="kpi__label">Blocked</div>
+			<div class="kpi__value" data-total="blocked">{ formatCount(c.Blocked) }</div>
+		</div>
+		<div class="kpi hist__kpi--observed">
+			<div class="kpi__label" title="Flows of observe-mode containers: never blocked">Observed</div>
+			<div class="kpi__value" data-total="observed">{ formatCount(c.Observed) }</div>
+		</div>
+	</div>
+}
+
+templ historyChart(h History, label string) {
+	<div class="card">
+		<div class="card__head">
+			<div class="card__title"><span>Connections</span></div>
+			<span class="card__sub">
+				if h.Range == "1h" {
+					per minute
+				} else {
+					per hour
+				}
+			</span>
+			<div class="spacer"></div>
+			<nav class="tabs" aria-label="History range">
+				for _, r := range []string{"1h", "24h", "7d"} {
+					if r == h.Range {
+						<a href={ templ.SafeURL("?" + h.Query(r)) } class="is-active" aria-current="true">{ r }</a>
+					} else {
+						<a href={ templ.SafeURL("?" + h.Query(r)) }>{ r }</a>
+					}
+				}
+			</nav>
+		</div>
+		<div id="history-chart" class="hist__chart" data-src={ h.SeriesURL } role="img" aria-label={ label }></div>
+	</div>
+}
+
+templ historyFilters(h History, label string) {
+	<form class="hist__filters" method="get" aria-label={ label }>
+		<input type="hidden" name="range" value={ h.Range }/>
+		<label for="hist-search" class="sr-only">Search</label>
+		<input id="hist-search" type="search" name="search" value={ h.Search } placeholder="domain or IP" class="btn hist__search"/>
+		<label for="hist-direction" class="sr-only">Direction</label>
+		<select id="hist-direction" name="direction" class="btn" onchange="this.form.requestSubmit()">
+			<option value="" selected?={ h.Direction == "" }>both directions</option>
+			<option value="egress" selected?={ h.Direction == "egress" }>egress</option>
+			<option value="ingress" selected?={ h.Direction == "ingress" }>ingress</option>
+		</select>
+		<button type="submit" class="btn">Filter</button>
+	</form>
+}
+
+// DestTable lists a container's destinations.
+templ DestTable(container string, rows []DestRow) {
+	<table class="table hist__table">
+		<thead>
+			<tr>
+				<th>Destination</th>
+				<th>Port</th>
+				<th>Direction</th>
+				<th>Verdict</th>
+				<th class="num">Flows</th>
+				<th>First seen</th>
+				<th>Last seen</th>
+				<th>Rule</th>
+				<th>Policy</th>
+			</tr>
+		</thead>
+		<tbody id="dest-rows">
+			if len(rows) == 0 {
+				<tr><td colspan="9" class="empty">No traffic recorded in this range.</td></tr>
+			}
+			for _, r := range rows {
+				<tr data-host={ r.Host } data-port={ portText(r.Destination) }>
+					<td>
+						<div class="domain">
+							<span class="domain__favicon">{ components.FirstUpper(r.Host) }</span>
+							<span class="domain__name">{ r.Host }</span>
+							if r.Kind == history.KindDomain && len(r.IPs) > 0 {
+								<span class="mono faint hist__ips" title={ joinIPs(r.IPs) }>{ r.IPs[len(r.IPs)-1] }</span>
+							}
+						</div>
+					</td>
+					<td class="mono">{ portText(r.Destination) }</td>
+					<td>@DirectionBadge(r.Direction)</td>
+					<td>@VerdictClass(r.Verdict, string(r.Reason))</td>
+					<td class="num" title={ countsTitle(r.Counts) }>{ formatCount(r.Count) }</td>
+					<td class="mono hist__time" title={ r.FirstSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(r.FirstSeen) }</td>
+					<td class="mono hist__time" title={ r.LastSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(r.LastSeen) }</td>
+					<td class="mono">
+						if r.Rule != "" {
+							<span class="label-chip mono"><span class="v">{ r.Rule }</span></span>
+						} else {
+							<span class="faint">—</span>
+						}
+					</td>
+					<td>
+						<div class="pctls">
+							@components.PolicyCtls(r.Ctls)
+						</div>
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+// DirectionBadge labels a row egress or ingress.
+templ DirectionBadge(dir string) {
+	if dir == history.Ingress {
+		<span class="badge is-muted hist__dir" title="Connection into the container">↓ ingress</span>
+	} else {
+		<span class="badge is-muted hist__dir" title="Connection from the container">↑ egress</span>
+	}
+}
+
+// VerdictClass shows a history verdict class with the kernel reason.
+templ VerdictClass(v, reason string) {
+	switch v {
+		case history.Blocked:
+			<span class="badge is-block" title={ reason }>blocked</span>
+		case history.Observed:
+			<span class="badge is-info" title={ reason + " (observe mode: not enforced)" }>observed</span>
+		default:
+			<span class="badge is-allow" title={ reason }>allowed</span>
+	}
+}

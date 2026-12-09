@@ -48,6 +48,14 @@ document.addEventListener('htmx:wsConfigSend', function (e) {
     lastFilter = f;
 });
 document.addEventListener('htmx:wsOpen', function () { lastFilter = null; });
+// /traffic?container=NAME (linked from a container's page) starts filtered.
+document.addEventListener('htmx:wsOpen', function () {
+    var c = new URLSearchParams(location.search).get('container');
+    var f = document.getElementById('filters');
+    if (!c || !f || !f.elements.container) return;
+    f.elements.container.value = c;
+    f.dispatchEvent(new Event('change', { bubbles: true }));
+});
 
 // Rows arriving while the pointer is over a table with policy buttons are
 // held and inserted once it leaves, so a button never moves under the cursor

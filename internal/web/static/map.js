@@ -266,6 +266,9 @@
         const other = nodes.get(e.source === selected ? e.target : e.source);
         return el("li", { class: "is-" + e.verdict }, `${e.source === selected ? "→" : "←"} ${other.label} ${portList(e)}`);
       })));
+      if (n.kind === "container" && !n.id.startsWith("if:")) {
+        parts.push(el("p", null, el("a", { href: "/containers/" + encodeURIComponent(n.label), class: "btn" }, "Traffic history")));
+      }
       if (n.kind === "container" && form.container.value !== n.label) {
         const b = el("button", { type: "button", class: "btn" }, "Show only " + n.label);
         b.addEventListener("click", () => focusOn(n.label));
