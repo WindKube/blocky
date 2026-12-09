@@ -268,6 +268,8 @@
       })));
       if (n.kind === "container" && !n.id.startsWith("if:")) {
         parts.push(el("p", null, el("a", { href: "/containers/" + encodeURIComponent(n.label), class: "btn" }, "Traffic history")));
+      } else if (n.kind === "domain" || (n.kind === "ip" && n.label !== "IPv6")) {
+        parts.push(el("p", null, el("a", { href: "/destinations?" + new URLSearchParams({ host: n.label }), class: "btn" }, "Destination history")));
       }
       if (n.kind === "container" && form.container.value !== n.label) {
         const b = el("button", { type: "button", class: "btn" }, "Show only " + n.label);

@@ -1,0 +1,203 @@
+package views
+
+import (
+	"net/url"
+	"strconv"
+
+	"blocky/internal/history"
+	"blocky/internal/web/static"
+	"blocky/internal/web/views/components"
+)
+
+// DestinationsData is the payload for /destinations.
+type DestinationsData struct {
+	Meta    PageMeta
+	History History
+	Hosts   []history.Host
+	// Host, when set, selects one domain or IP: Stats then holds its
+	// statistics.
+	Host  string
+	Stats history.HostStats
+}
+
+// hostHref links to one destination's statistics, keeping range and
+// direction.
+func (d DestinationsData) hostHref(host string) templ.SafeURL {
+	h := d.History
+	h.Host = host
+	return templ.SafeURL("/destinations?" + h.Query(h.Range))
+}
+
+func (d DestinationsData) allHref() templ.SafeURL {
+	h := d.History
+	h.Host = ""
+	return templ.SafeURL("/destinations?" + h.Query(h.Range))
+}
+
+// containerHref links to a container's page with the same range.
+func (d DestinationsData) containerHref(name string) templ.SafeURL {
+	return templ.SafeURL("/containers/" + url.PathEscape(name) + "?" + url.Values{"range": {d.History.Range}}.Encode())
+}
+
+// Destinations lists every domain and IP containers reached, across
+// containers; with ?host= it shows that destination's statistics.
+templ Destinations(d DestinationsData) {
+	@Layout(d.Meta) {
+		<link rel="stylesheet" href={ static.URL("history.css") }/>
+		<div class="hist">
+			@historyNotice(d.History)
+			if d.Host != "" {
+				@hostStats(d)
+			}
+			<div class="card">
+				<div class="card__head">
+					<div class="card__title"><span>Destinations</span></div>
+					<span class="card__sub">{ components.FormatNumber(len(d.Hosts)) } in the last { d.History.Range }</span>
+					<div class="spacer"></div>
+					if d.Host == "" {
+						@rangeTabs(d.History)
+					}
+					@historyFilters(d.History, "Filter destinations")
+				</div>
+				<div style="overflow-x:auto;">
+					@hostTable(d)
+				</div>
+			</div>
+		</div>
+		if d.Host != "" {
+			<script defer src={ static.URL("history.js") }></script>
+		}
+	}
+}
+
+templ hostTable(d DestinationsData) {
+	<table class="table hist__table" aria-label="Destinations">
+		<thead>
+			<tr>
+				<th>Destination / peer</th>
+				<th>Port</th>
+				<th>Direction</th>
+				<th>Verdict</th>
+				<th class="num">Flows</th>
+				<th class="num">Containers</th>
+				<th>First seen</th>
+				<th>Last seen</th>
+			</tr>
+		</thead>
+		<tbody id="host-rows">
+			if len(d.Hosts) == 0 {
+				<tr><td colspan="8" class="empty">No traffic recorded in this range.</td></tr>
+			}
+			for _, h := range d.Hosts {
+				<tr data-host={ h.Host } data-port={ portOf(h.Port, h.Proto, h.Reply) } class={ templ.KV("is-selected", h.Host == d.Host) }>
+					<td>
+						<div class="domain">
+							<span class="domain__favicon">{ components.FirstUpper(h.Host) }</span>
+							if h.Kind == history.KindIPv6 {
+								<span class="domain__name">{ h.Host }</span>
+							} else {
+								<a class="domain__name" href={ d.hostHref(h.Host) }>{ h.Host }</a>
+							}
+						</div>
+					</td>
+					<td class="mono">{ portOf(h.Port, h.Proto, h.Reply) }</td>
+					<td>@DirectionBadge(h.Direction)</td>
+					<td>@VerdictClass(h.Verdict, "")</td>
+					<td class="num" title={ countsTitle(h.Counts) }>{ formatCount(h.Count) }</td>
+					<td class="num">{ strconv.Itoa(h.Containers) }</td>
+					<td class="mono hist__time" title={ h.FirstSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(h.FirstSeen) }</td>
+					<td class="mono hist__time" title={ h.LastSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(h.LastSeen) }</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+templ hostStats(d DestinationsData) {
+	<div class="card">
+		<div class="card__head hist__head">
+			<div class="domain">
+				<span class="domain__favicon">{ components.FirstUpper(d.Host) }</span>
+				<h2 class="cont__name hist__host" id="host-title">{ d.Host }</h2>
+			</div>
+			<span class="card__sub">across all containers</span>
+			<div class="spacer"></div>
+			<a class="btn hist__back" href={ d.allHref() }>All destinations</a>
+		</div>
+	</div>
+	@HistoryTotals(d.Stats.Totals)
+	@historyChart(d.History, "Traffic to "+d.Host)
+	<div class="hist__split">
+		<div class="card" aria-labelledby="ports-title">
+			<div class="card__head"><div class="card__title"><span id="ports-title">Ports and protocols</span></div></div>
+			<ul class="hist__list" aria-label="Ports and protocols">
+				if len(d.Stats.Ports) == 0 {
+					<li class="faint">none in this range</li>
+				}
+				for _, p := range d.Stats.Ports {
+					<li>
+						<span class="mono">{ portOf(p.Port, p.Proto, p.Reply) }</span>
+						@DirectionBadge(p.Direction)
+						<span class="num" title={ countsTitle(p.Counts) }>{ formatCount(p.Count) }</span>
+					</li>
+				}
+			</ul>
+		</div>
+		<div class="card">
+			<div class="card__head">
+				<div class="card__title"><span>Addresses</span></div>
+				<span class="card__sub">as far as blocky saw them</span>
+			</div>
+			<ul class="hist__list" aria-label="Addresses">
+				if len(d.Stats.IPs) == 0 {
+					<li class="faint">none recorded</li>
+				}
+				for _, ip := range d.Stats.IPs {
+					<li class="mono">{ ip }</li>
+				}
+			</ul>
+		</div>
+	</div>
+	<div class="card">
+		<div class="card__head">
+			<div class="card__title"><span>Containers</span></div>
+			<span class="card__sub">reaching { d.Host }</span>
+		</div>
+		<div style="overflow-x:auto;">
+			<table class="table hist__table" aria-label={ "Containers reaching " + d.Host }>
+				<thead>
+					<tr>
+						<th>Container</th>
+						<th>Port</th>
+						<th>Direction</th>
+						<th>Verdict</th>
+						<th class="num">Flows</th>
+						<th>First seen</th>
+						<th>Last seen</th>
+					</tr>
+				</thead>
+				<tbody id="host-containers">
+					if len(d.Stats.Containers) == 0 {
+						<tr><td colspan="7" class="empty">No traffic recorded in this range.</td></tr>
+					}
+					for _, u := range d.Stats.Containers {
+						<tr data-container={ u.Container }>
+							<td>
+								<div class="cont">
+									<div class="cont__icon is-sm">{ components.FirstUpper(u.Container) }</div>
+									<a class="cont__name" href={ d.containerHref(u.Container) }>{ u.Container }</a>
+								</div>
+							</td>
+							<td class="mono">{ portOf(u.Port, u.Proto, u.Reply) }</td>
+							<td>@DirectionBadge(u.Direction)</td>
+							<td>@VerdictClass(u.Verdict, string(u.Reason))</td>
+							<td class="num" title={ countsTitle(u.Counts) }>{ formatCount(u.Count) }</td>
+							<td class="mono hist__time" title={ u.FirstSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(u.FirstSeen) }</td>
+							<td class="mono hist__time" title={ u.LastSeen.Format("2006-01-02 15:04:05 MST") }>{ ago(u.LastSeen) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	</div>
+}

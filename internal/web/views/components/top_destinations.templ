@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"net/url"
 
 	"blocky/internal/tap"
 )
@@ -47,7 +48,7 @@ templ topDestInner(i int, r tap.DestStat, allowPct, blockPct, barW float64) {
 			{ fmt.Sprintf("%02d", i+1) }
 		</span>
 		<span class="domain__favicon">{ FirstUpper(r.Name) }</span>
-		<span class="mono" style="font-size:12px; color:var(--text); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{ r.Name }</span>
+		<a class="mono top-dest__name" href={ templ.SafeURL("/destinations?" + url.Values{"host": {r.Name}}.Encode()) } title={ "History of " + r.Name + " across containers" } style="font-size:12px; color:var(--text); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{ r.Name }</a>
 		<span class="mono" style="font-size:12px; color:var(--text); font-variant-numeric:tabular-nums;">{ FormatNumber(r.Count) }</span>
 		if r.Block > 0 {
 			<span class="badge is-block">blocked</span>

@@ -50,6 +50,7 @@ Typical use cases:
 - **Live dashboard and WebSocket tap** of every new outbound flow, per container.
 - **DNS-aware events** — SNI and DNS QNAME share a single event stream.
 - **Connection map** — per container, the domains, IPs, resolvers and other containers it reached, on which ports, allowed or dropped.
+- **Traffic history** — kept on disk for 7 days: each container's page charts its allowed, blocked and observed flows and lists every domain and IP it reached, with first/last seen and the rule that matched; the Destinations view shows the same across containers, down to one domain's ports, addresses and containers.
 
 ## How it works
 
@@ -357,6 +358,11 @@ container's destinations beyond `BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER` are
 counted as one "other destinations" row. Excluded traffic is never recorded,
 and adding an exclusion removes what it matches from the history as well.
 The history is keyed by container name, so a recreated container keeps it.
+Click a container on the Containers page for its history (allow or block a
+destination from there as from live traffic); the Destinations page lists
+every destination across containers, and selecting one (or a name in Top
+destinations) shows its traffic over time, unique containers, ports,
+addresses and the containers reaching it.
 If the file can't be opened, blocky logs an error and runs without history.
 
 ### Scope

@@ -26,13 +26,17 @@ func formatCount(n int64) string {
 }
 
 func portText(d history.Destination) string {
-	switch {
-	case d.Kind == history.KindOther:
+	if d.Kind == history.KindOther {
 		return "—"
-	case d.Reply:
-		return fmt.Sprintf("%d/%s reply", d.Port, d.Proto)
 	}
-	return fmt.Sprintf("%d/%s", d.Port, d.Proto)
+	return portOf(d.Port, d.Proto, d.Reply)
+}
+
+func portOf(port uint16, proto string, reply bool) string {
+	if reply {
+		return fmt.Sprintf("%d/%s reply", port, proto)
+	}
+	return fmt.Sprintf("%d/%s", port, proto)
 }
 
 func joinIPs(ips []string) string { return strings.Join(ips, ", ") }
@@ -55,4 +59,9 @@ func ago(t time.Time) string {
 		return fmt.Sprintf("%dh ago", int(d.Hours()))
 	}
 	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+}
+
+func seenTitle(first, last time.Time) string {
+	const layout = "2006-01-02 15:04:05 MST"
+	return "first seen " + first.Format(layout) + ", last seen " + last.Format(layout)
 }

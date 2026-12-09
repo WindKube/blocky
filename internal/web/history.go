@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/url"
+	"strings"
 
 	"blocky/internal/configsrc"
 	"blocky/internal/history"
@@ -116,4 +117,38 @@ func (h *Handler) destRows(ctx context.Context, name string, v views.History) ([
 		rows = append(rows, r)
 	}
 	return rows, nil
+}
+
+// DestinationsPage serves /destinations: every domain and IP containers
+// reached, and with ?host= that destination's statistics.
+func (h *Handler) DestinationsPage(c *gin.Context) {
+	d := views.DestinationsData{
+		Meta:    views.PageMeta{View: "destinations", Title: "Destinations", Crumbs: h.crumbs(), Charts: true},
+		History: historyOf(c),
+	}
+	d.Host = strings.ToLower(strings.TrimSpace(c.Query("host")))
+	if len(d.Host) > 253 {
+		d.Host = ""
+	}
+	d.History.Host = d.Host
+	if h.hist == nil {
+		d.History.Disabled = true
+		render(c, views.Destinations(d))
+		return
+	}
+	ctx := c.Request.Context()
+	rng := history.Range(d.History.Range)
+	var err error
+	d.Hosts, err = h.hist.Hosts(ctx, rng, history.Filter{Direction: d.History.Direction, Search: d.History.Search, Limit: maxDestRows})
+	if err == nil && d.Host != "" {
+		d.Meta.Title = d.Host
+		d.History.SeriesURL = "/api/v1/destinations/" + url.PathEscape(d.Host) + "/stats?" +
+			url.Values{"range": {d.History.Range}, "direction": {d.History.Direction}}.Encode()
+		d.Stats, err = h.hist.HostStats(ctx, d.Host, d.History.Direction, rng)
+	}
+	if err != nil {
+		h.log.Error().Err(err).Msg("traffic history read failed")
+		d.History.Error = "Could not read the traffic history: " + err.Error()
+	}
+	render(c, views.Destinations(d))
 }
