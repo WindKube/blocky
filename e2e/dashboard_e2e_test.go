@@ -359,45 +359,58 @@ func TestDashboard(t *testing.T) {
 		must(t, expectVisible(page.GetByText("blocky-e2e-new deleted")))
 		must(t, expectPW.Locator(group("blocky-e2e-new")).ToHaveCount(0))
 
-		// A new policy holds allow lists of every kind and its default action,
-		// and both survive a reload and the API.
+		// A new policy holds allow and deny lists of every kind and its default
+		// action, and all of them survive a reload and the API.
 		const name = "blocky-e2e-editor"
+		const observeLabel = "Allow everything not denied, report what the allow lists would block (observe)"
 		must(t, newForm.GetByLabel("Container name").Fill(name))
 		must(t, newForm.GetByLabel("Deny everything not allowed").Check())
-		must(t, newForm.GetByLabel("Allow HTTPS domains").Fill("allowed.test, api.allowed.test"))
+		must(t, newForm.GetByLabel("Allow HTTPS domains").Fill("allowed.test, *.allowed.test"))
 		must(t, newForm.GetByLabel("Allow ports").Fill("53, 443"))
 		must(t, newForm.GetByLabel("Allow IPs and CIDRs").Fill("10.10.0.0/16"))
+		must(t, newForm.GetByLabel("Deny HTTPS domains").Fill("gist.allowed.test"))
+		must(t, newForm.GetByLabel("Deny ports").Fill("8443"))
+		must(t, newForm.GetByLabel("Deny IPs and CIDRs").Fill("10.10.5.0/24"))
 		must(t, newForm.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
 		must(t, expectVisible(page.GetByText(name+" created")))
 		_, err := page.Reload()
 		must(t, err)
-		chips := []string{"allowed.test", "api.allowed.test", "53", "443", "10.10.0.0/16"}
+		chips := []string{"allowed.test", "*.allowed.test", "53", "443", "10.10.0.0/16", "gist.allowed.test", "8443", "10.10.5.0/24"}
 		must(t, expectPW.Locator(group(name).Locator(".label-chip")).ToHaveText(chips))
+		must(t, expectPW.Locator(group(name).Locator(".label-chip.is-deny")).ToHaveText([]string{"gist.allowed.test", "8443", "10.10.5.0/24"}))
+		must(t, expectPW.Locator(group(name).GetByTestId("deny-row")).ToHaveCount(3))
 		must(t, expectPW.Locator(group(name).GetByTestId("default-action")).ToContainText("deny · everything not allowed"))
 		form := edit(name)
-		must(t, expectPW.Locator(form.GetByLabel("Allow HTTPS domains")).ToHaveValue("allowed.test, api.allowed.test"))
+		must(t, expectPW.Locator(form.GetByLabel("Allow HTTPS domains")).ToHaveValue("allowed.test, *.allowed.test"))
 		must(t, expectPW.Locator(form.GetByLabel("Allow ports")).ToHaveValue("53, 443"))
 		must(t, expectPW.Locator(form.GetByLabel("Allow IPs and CIDRs")).ToHaveValue("10.10.0.0/16"))
+		must(t, expectPW.Locator(form.GetByLabel("Deny HTTPS domains")).ToHaveValue("gist.allowed.test"))
+		must(t, expectPW.Locator(form.GetByLabel("Deny ports")).ToHaveValue("8443"))
+		must(t, expectPW.Locator(form.GetByLabel("Deny IPs and CIDRs")).ToHaveValue("10.10.5.0/24"))
 		must(t, expectPW.Locator(form.GetByLabel("Deny everything not allowed")).ToBeChecked())
 		pol := getPolicy(t, d, "/api/v1/policies/"+name)
-		if pol.Origin != "ui" || pol.Observe || !slices.Equal(pol.Domains, []string{"allowed.test", "api.allowed.test"}) ||
-			!slices.Equal(pol.Ports, []int{53, 443}) || !slices.Equal(pol.CIDRs, []string{"10.10.0.0/16"}) {
+		if pol.Origin != "ui" || pol.Observe || !slices.Equal(pol.Domains, []string{"allowed.test", "*.allowed.test"}) ||
+			!slices.Equal(pol.Ports, []int{53, 443}) || !slices.Equal(pol.CIDRs, []string{"10.10.0.0/16"}) ||
+			!slices.Equal(pol.DeniedDomains, []string{"gist.allowed.test"}) || !slices.Equal(pol.DeniedPorts, []int{8443}) ||
+			!slices.Equal(pol.DeniedCIDRs, []string{"10.10.5.0/24"}) {
 			t.Fatalf("API sees %+v", pol)
 		}
 
-		must(t, form.GetByLabel("Allow everything, report what would be denied").Check())
-		must(t, form.GetByLabel("Allow HTTPS domains").Fill("allowed.test, *.allowed.test"))
+		must(t, form.GetByLabel(observeLabel).Check())
+		must(t, form.GetByLabel("Deny HTTPS domains").Fill("*.*.allowed.test"))
 		must(t, form.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
-		must(t, expectVisible(page.GetByText("are not enforced by the datapath yet")))
+		must(t, expectVisible(page.GetByText("wildcard must be exactly one")))
 		form = edit(name)
-		must(t, form.GetByLabel("Allow everything, report what would be denied").Check())
+		must(t, form.GetByLabel(observeLabel).Check())
+		must(t, form.GetByLabel("Deny HTTPS domains").Fill(""))
 		must(t, form.GetByRole("button", pw.LocatorGetByRoleOptions{Name: "Save"}).Click())
 		must(t, expectVisible(page.GetByText(name+" updated")))
 		_, err = page.Reload()
 		must(t, err)
-		must(t, expectPW.Locator(group(name).GetByTestId("default-action")).ToContainText("would-be denies are reported"))
-		must(t, expectPW.Locator(edit(name).GetByLabel("Allow everything, report what would be denied")).ToBeChecked())
-		if pol := getPolicy(t, d, "/api/v1/policies/"+name); !pol.Observe || len(pol.CIDRs) != 1 {
+		must(t, expectPW.Locator(group(name).GetByTestId("default-action")).ToContainText("would-be blocks are reported"))
+		must(t, expectPW.Locator(edit(name).GetByLabel(observeLabel)).ToBeChecked())
+		must(t, expectPW.Locator(group(name).GetByTestId("deny-row")).ToHaveCount(2))
+		if pol := getPolicy(t, d, "/api/v1/policies/"+name); !pol.Observe || len(pol.CIDRs) != 1 || len(pol.DeniedDomains) != 0 || len(pol.DeniedPorts) != 1 {
 			t.Fatalf("after switching to observe: %+v", pol)
 		}
 		wantStatus(t, d, http.MethodDelete, "/api/v1/policies/"+name, "", http.StatusNoContent)

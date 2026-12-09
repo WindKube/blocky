@@ -63,6 +63,24 @@ func TestAllowBlockFromLiveTraffic(t *testing.T) {
 	toast := page.Locator("#policy-toast")
 	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "would-block"))
 
+	// Blocking in observe mode adds a deny entry, which the datapath enforces.
+	must(t, button("block").Click())
+	must(t, expectPW.Locator(toast).ToContainText("Blocked "+blocked))
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "denied"))
+	d.WaitContainer(t, c.Name, func(ct types.Container, found bool) bool {
+		return found && ct.Policy.Observe && slices.Equal(ct.Policy.DenyExact, []string{blocked})
+	})
+	expect(t, "denied in observe mode", c.HTTPS(t, blocked, true), false)
+	expect(t, "observe mode passes the rest", c.HTTPS(t, allowed, true), true)
+	d.WaitFlow(t, "denied flow", flow(c.Name, types.VerdictDrop, types.ReasonSNIDenied, named(blocked)))
+	must(t, button("allow").Click())
+	must(t, expectPW.Locator(toast).ToContainText("Allowed "+blocked))
+	must(t, expectPW.Locator(ctl).ToHaveAttribute("data-state", "allowed"))
+	d.WaitContainer(t, c.Name, func(ct types.Container, found bool) bool {
+		return found && len(ct.Policy.DenyExact) == 0 && slices.Equal(ct.Policy.Exact, []string{allowed, blocked})
+	})
+	expect(t, "deny lifted", c.HTTPS(t, blocked, true), true)
+
 	// Enforcing on the Rules page reaches the open live view.
 	wantFormOK(t, d, "/rules/"+c.Name, url.Values{"domains": {allowed}})
 	d.WaitContainer(t, c.Name, func(ct types.Container, found bool) bool { return found && !ct.Policy.Observe })

@@ -17,10 +17,13 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// Hostnames the target serves over TLS. Policies allow AllowedHost.
+// Hostnames the target serves over TLS. Policies allow AllowedHost; the
+// subdomains exercise wildcard and deny rules.
 const (
 	AllowedHost = "allowed.test"
 	BlockedHost = "blocked.test"
+	APIHost     = "api.allowed.test"
+	GistHost    = "gist.allowed.test"
 )
 
 const caddyfile = `{
@@ -29,7 +32,7 @@ const caddyfile = `{
 	auto_https disable_redirects
 	admin off
 }
-https://allowed.test, https://blocked.test {
+https://allowed.test, https://blocked.test, https://api.allowed.test, https://gist.allowed.test {
 	tls internal
 	respond "ok"
 }
@@ -55,7 +58,7 @@ func StartPeers(t *testing.T) Peers {
 	})
 	var p Peers
 	p.TargetIP = ip(t, target)
-	corefile := fmt.Sprintf(".:53 {\n\thosts {\n\t\t%s %s %s\n\t}\n}\n", p.TargetIP, AllowedHost, BlockedHost)
+	corefile := fmt.Sprintf(".:53 {\n\thosts {\n\t\t%s %s %s %s %s\n\t}\n}\n", p.TargetIP, AllowedHost, BlockedHost, APIHost, GistHost)
 	dns := start(t, testcontainers.ContainerRequest{
 		Image:      "coredns/coredns:1.12.4",
 		Cmd:        []string{"-conf", "/Corefile"},

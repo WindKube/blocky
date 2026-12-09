@@ -1085,6 +1085,9 @@ button, input, select {
   gap: 6px;
   font-size: 12px;
 }
+.label-chip.is-deny {
+  border-color: var(--block-border);
+}
 .policy-form__hint {
   color: var(--text-faint);
   font-size: 11px;

@@ -189,7 +189,7 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 			</label>
 			<label class="policy-form__choice">
 				<input type="radio" name="observe" value="true" checked?={ o.Observe }/>
-				Allow everything, report what would be denied (observe)
+				Allow everything not denied, report what the allow lists would block (observe)
 			</label>
 		</fieldset>
 		<fieldset class="policy-form__set">
@@ -198,7 +198,7 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 				<span class="policy-form__label">Allow HTTPS domains</span>
 				<input name="domains" value={ strings.Join(o.Domains, ", ") } placeholder="www.example.com, api.example.org" style={ inputStyle }/>
 			</label>
-			<span class="policy-form__hint">Exact TLS SNI names on tcp/443, comma separated. *.wildcards are not enforced yet and are rejected.</span>
+			<span class="policy-form__hint">TLS SNI names on tcp/443, comma separated: exact names, or *.example.com for example.com and every name under it.</span>
 			<label class="policy-form__field">
 				<span class="policy-form__label">Allow ports</span>
 				<input name="ports" value={ joinPorts(o.Ports) } placeholder="53, 443" style={ inputStyle }/>
@@ -212,7 +212,22 @@ templ ruleForm(action string, o configsrc.Object, withName bool) {
 		</fieldset>
 		<fieldset class="policy-form__set">
 			<legend class="policy-form__legend">Deny</legend>
-			<span class="policy-form__hint">Everything not allowed above is denied. To deny a destination, leave it off the allow lists (or use Block in Live traffic); to deny part of a range, replace the range with smaller ranges that leave that part out. A policy with no allow entries only observes.</span>
+			<span class="policy-form__hint">A deny beats any allow (allow *.github.com, deny gist.github.com) and blocks in observe mode too. A policy with no allow entries observes everything it doesn't deny.</span>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Deny HTTPS domains</span>
+				<input name="denied_domains" value={ strings.Join(o.DeniedDomains, ", ") } placeholder="gist.github.com, *.example.net" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">Exact names or *.example.com, checked against the TLS SNI on tcp/443.</span>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Deny ports</span>
+				<input name="denied_ports" value={ joinPorts(o.DeniedPorts) } placeholder="25" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">Destination ports, tcp and udp, to any address.</span>
+			<label class="policy-form__field">
+				<span class="policy-form__label">Deny IPs and CIDRs</span>
+				<input name="denied_cidrs" value={ strings.Join(o.DeniedCIDRs, ", ") } placeholder="10.0.0.0/24, 192.168.1.10" style={ inputStyle }/>
+			</label>
+			<span class="policy-form__hint">IPv4 addresses or ranges; every flow to them is dropped, even inside an allowed range.</span>
 		</fieldset>
 		<div><button type="submit" class="btn is-primary">Save</button></div>
 	</form>
@@ -277,14 +292,19 @@ templ ruleGroup(e configsrc.Entry, status map[string]string, editable bool) {
 					</div>
 				</div>
 			}
+			@denyRow("deny https", e.DeniedDomains)
+			@denyRow("deny ports", portStrings(e.DeniedPorts))
+			@denyRow("deny ips", e.DeniedCIDRs)
 			if e.Error == "" {
 				<div class="rule-group__row" data-testid="default-action">
 					<span class="k">default</span>
 					<div class="vs">
-						if !e.HasRules() {
+						if !e.HasRules() && e.HasDeny() {
+							<span class="badge is-info">observe · no allow entries, everything not denied is allowed and reported</span>
+						} else if !e.HasRules() {
 							<span class="badge is-info">observe · no allow entries, all traffic allowed and reported</span>
 						} else if e.Observe {
-							<span class="badge is-info">observe · rules not enforced, would-be denies are reported</span>
+							<span class="badge is-info">observe · allow rules not enforced, would-be blocks are reported</span>
 						} else {
 							<span class="badge is-block">deny · everything not allowed</span>
 						}
@@ -361,6 +381,27 @@ func statusBadge(s string) string {
 		return "is-block"
 	}
 	return "is-muted"
+}
+
+templ denyRow(k string, vs []string) {
+	if len(vs) > 0 {
+		<div class="rule-group__row" data-testid="deny-row">
+			<span class="k">{ k }</span>
+			<div class="vs">
+				for _, v := range vs {
+					<span class="label-chip is-deny mono"><span class="v">{ v }</span></span>
+				}
+			</div>
+		</div>
+	}
+}
+
+func portStrings(ps []int) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = fmt.Sprintf("%d", p)
+	}
+	return out
 }
 
 func joinPorts(ps []int) string {
