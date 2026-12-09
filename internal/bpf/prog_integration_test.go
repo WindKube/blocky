@@ -337,6 +337,18 @@ func TestProgRun(t *testing.T) {
 	observeNames := types.Policy{Observe: true, Exact: []string{"allowed.test"}, Resolvers: []string{resIP.String()}}
 	inbound := types.Policy{Exact: []string{"allowed.test"}, Resolvers: []string{resIP.String()}, Inbound: []string{"8080/tcp", "5353/udp"}}
 
+	wildcards := types.Policy{Suffix: []string{"allowed.test"}, DenyExact: []string{"gist.allowed.test"}, DenySuffix: []string{"evil.test"},
+		Resolvers: []string{resIP.String()}}
+	denyL4 := types.Policy{Ports: []uint16{25, 80, 443}, Exact: []string{"allowed.test"}, DenyPorts: []uint16{25, 8080},
+		CIDRs: []string{"192.0.2.0/24", "198.51.100.0/24"}, DenyCIDRs: []string{"192.0.2.0/28"}}
+	observeDeny := types.Policy{Observe: true, DenyExact: []string{"blocked.test"}, DenyPorts: []uint16{22}, DenyCIDRs: []string{"192.0.2.0/28"}}
+	portsDenyName := types.Policy{Ports: []uint16{443}, DenyExact: []string{"blocked.test"}}
+	cidrDenyName := types.Policy{CIDRs: []string{"192.0.2.0/24"}, DenySuffix: []string{"blocked.test"}, Resolvers: []string{resIP.String()}}
+	otherCIDRIP := net.IPv4(192, 0, 2, 100)
+	long := "release-assets.cdn-host.allowed.test" // longer than the 31-byte buffer
+	longDenied := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.evil.test"
+	tail := func(s string) string { return types.TruncatedName + s[len(s)-32:] }
+
 	hello := func(name string) []byte { return clientHello(sniExt(name)) }
 
 	tests := []struct {
@@ -347,6 +359,66 @@ func TestProgRun(t *testing.T) {
 		hits       []uint64 // per exclusion after the steps
 		steps      []step
 	}{
+		{
+			name:   "wildcards, and a deny beats a broader allow",
+			policy: wildcards,
+			steps: []step{
+				{name: "subdomain", pkt: tcp4(t, ctrIP, peerIP, 60000, 443, ack, hello("api.allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "api.allowed.test")},
+				{name: "apex", pkt: tcp4(t, ctrIP, peerIP, 60001, 443, ack, hello("allowed.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "allowed.test")},
+				{name: "no dot boundary", pkt: tcp4(t, ctrIP, peerIP, 60002, 443, ack, hello("notallowed.test")), want: actShot, event: drop(types.ReasonSNIBlocked, "notallowed.test")},
+				{name: "denied exact name under an allowed wildcard", pkt: tcp4(t, ctrIP, peerIP, 60003, 443, ack, hello("Gist.Allowed.Test")), want: actShot, event: drop(types.ReasonSNIDenied, "gist.allowed.test")},
+				{name: "denied wildcard", pkt: tcp4(t, ctrIP, peerIP, 60004, 443, ack, hello("x.evil.test")), want: actShot, event: drop(types.ReasonSNIDenied, "x.evil.test")},
+				{name: "long name matches a wildcard by its tail", pkt: tcp4(t, ctrIP, peerIP, 60005, 443, ack, hello(long)), want: actOK, event: allow(types.ReasonSNIAllowed, tail(long))},
+				{name: "long name under a denied wildcard", pkt: tcp4(t, ctrIP, peerIP, 60006, 443, ack, hello(longDenied)), want: actShot, event: drop(types.ReasonSNIDenied, tail(longDenied))},
+				{name: "long unlisted name", pkt: tcp4(t, ctrIP, peerIP, 60007, 443, ack, hello("aaaaaaaaaaaaaaaaaaaaaaaaaaaaa.other.test")), want: actShot, event: drop(types.ReasonSNIBlocked, tail("aaaaaaaaaaaaaaaaaaaaaaaaaaaaa.other.test"))},
+				{name: "dns still exempt", pkt: udp4(t, ctrIP, resIP, 60008, 53, dnsQuery("gist.allowed.test")), want: actOK, event: allow(types.ReasonDNSExempt, "gist.allowed.test")},
+			},
+		},
+		{
+			name:   "denied ports and ranges beat allowed ones",
+			policy: denyL4,
+			steps: []step{
+				{name: "allowed port", pkt: tcp4(t, ctrIP, peerIP, 60100, 80, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "port both allowed and denied", pkt: tcp4(t, ctrIP, net.IPv4(203, 0, 113, 1), 60101, 25, syn, nil), want: actShot, event: drop(types.ReasonPortDenied)},
+				{name: "denied port to an allowed range", pkt: tcp4(t, ctrIP, peerIP, 60102, 8080, syn, nil), want: actShot, event: drop(types.ReasonPortDenied)},
+				{name: "denied range inside an allowed one", pkt: tcp4(t, ctrIP, cidrIP, 60103, 80, syn, nil), want: actShot, event: drop(types.ReasonCIDRDenied)},
+				{name: "rest of the allowed range", pkt: tcp4(t, ctrIP, otherCIDRIP, 60104, 5432, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "denied range, dns too", pkt: udp4(t, ctrIP, cidrIP, 60105, 53, dnsQuery("allowed.test")), want: actShot, event: drop(types.ReasonCIDRDenied)},
+				{name: "denied verdict cached in ct", pkt: tcp4(t, ctrIP, cidrIP, 60103, 80, ack, []byte("x")), want: actShot},
+			},
+		},
+		{
+			name:   "observe mode still enforces denies",
+			policy: observeDeny,
+			steps: []step{
+				{name: "denied name", pkt: tcp4(t, ctrIP, peerIP, 60200, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIDenied, "blocked.test")},
+				{name: "other name", pkt: tcp4(t, ctrIP, peerIP, 60201, 443, ack, hello("other.test")), want: actOK, event: allow(types.ReasonSNIAllowed, "other.test")},
+				{name: "denied port", pkt: tcp4(t, ctrIP, peerIP, 60202, 22, syn, nil), want: actShot, event: drop(types.ReasonPortDenied)},
+				{name: "denied range", pkt: udp4(t, ctrIP, cidrIP, 60203, 123, []byte{0x1b}), want: actShot, event: drop(types.ReasonCIDRDenied)},
+				{name: "anything else", pkt: tcp4(t, ctrIP, peerIP, 60204, 80, syn, nil), want: actOK, event: allow(types.ReasonPortAllowed)},
+			},
+		},
+		{
+			name:   "a denied name under a port list",
+			policy: portsDenyName,
+			steps: []step{
+				{name: "other name passes by its port", pkt: tcp4(t, ctrIP, peerIP, 60300, 443, ack, hello("other.test")), want: actOK, event: allow(types.ReasonPortAllowed, "other.test")},
+				{name: "denied name", pkt: tcp4(t, ctrIP, peerIP, 60301, 443, ack, hello("blocked.test")), want: actShot, event: drop(types.ReasonSNIDenied, "blocked.test")},
+				{name: "no sni keeps the port verdict", pkt: tcp4(t, ctrIP, peerIP, 60302, 443, ack, []byte("GET / HTTP/1.1\r\n\r\n")), want: actOK, event: allow(types.ReasonPortAllowed)},
+				{name: "unlisted port", pkt: tcp4(t, ctrIP, peerIP, 60303, 80, syn, nil), want: actShot, event: drop(types.ReasonPortBlocked)},
+			},
+		},
+		{
+			name:   "a denied name on an allowed range",
+			policy: cidrDenyName,
+			steps: []step{
+				{name: "syn passes pending", pkt: tcp4(t, ctrIP, cidrIP, 60400, 443, syn, nil), want: actOK},
+				{name: "denied name", pkt: tcp4(t, ctrIP, cidrIP, 60400, 443, ack, hello("www.blocked.test")), want: actShot, event: drop(types.ReasonSNIDenied, "www.blocked.test")},
+				{name: "other name", pkt: tcp4(t, ctrIP, cidrIP, 60401, 443, ack, hello("other.test")), want: actOK, event: allow(types.ReasonCIDRAllowed, "other.test")},
+				{name: "other port", pkt: tcp4(t, ctrIP, cidrIP, 60402, 22, syn, nil), want: actOK, event: allow(types.ReasonCIDRAllowed)},
+				{name: "https elsewhere", pkt: tcp4(t, ctrIP, peerIP, 60403, 443, syn, nil), want: actShot, event: drop(types.ReasonNonTLSRestricted)},
+			},
+		},
 		{
 			name:   "port allowlist",
 			policy: portsOnly,

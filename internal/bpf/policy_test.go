@@ -79,10 +79,10 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 	}
 	meta := mv.(blockyBPFPolicyMetaT)
 	p := &types.Policy{Observe: meta.Observe == 1}
-	read := func(m *fakeMap, n uint8) ([]string, error) {
+	read := func(m *fakeMap, n uint8, gen uint32) ([]string, error) {
 		var out []string
 		for i := uint8(0); i < n; i++ {
-			v, ok := m.data[blockyBPFRuleKeyT{Gen: meta.Gen, Idx: i}]
+			v, ok := m.data[blockyBPFRuleKeyT{Gen: gen, Idx: i}]
 			if !ok {
 				return nil, fmt.Errorf("%s gen %d idx %d missing", m.name, meta.Gen, i)
 			}
@@ -96,18 +96,28 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 		return out, nil
 	}
 	var err error
-	if p.Exact, err = read(f.exact, meta.N_exact); err != nil {
+	if p.Exact, err = read(f.exact, meta.N_exact, meta.Gen); err != nil {
 		return nil, err
 	}
-	if p.Suffix, err = read(f.suffix, meta.N_suffix); err != nil {
+	if p.Suffix, err = read(f.suffix, meta.N_suffix, meta.Gen); err != nil {
+		return nil, err
+	}
+	if p.DenyExact, err = read(f.exact, meta.N_denyExact, meta.Gen|genDeny); err != nil {
+		return nil, err
+	}
+	if p.DenySuffix, err = read(f.suffix, meta.N_denySuffix, meta.Gen|genDeny); err != nil {
 		return nil, err
 	}
 	for k := range f.ports.data {
-		if pk := k.(blockyBPFPortKeyT); pk.Gen == meta.Gen {
+		switch pk := k.(blockyBPFPortKeyT); pk.Gen {
+		case meta.Gen:
 			p.Ports = append(p.Ports, pk.Port)
+		case meta.Gen | genDeny:
+			p.DenyPorts = append(p.DenyPorts, pk.Port)
 		}
 	}
 	slices.Sort(p.Ports)
+	slices.Sort(p.DenyPorts)
 	for k := range f.resolvers.data {
 		if rk := k.(blockyBPFResolverKeyT); rk.Gen == meta.Gen {
 			p.Resolvers = append(p.Resolvers, ipToString(rk.Ip))
@@ -122,12 +132,16 @@ func (f *fakeMaps) visible(ifindex uint32) (*types.Policy, error) {
 	}
 	slices.Sort(p.Inbound)
 	for k := range f.cidrs.data {
-		if ck := k.(blockyBPFCidrKeyT); ck.Gen == meta.Gen {
+		switch ck := k.(blockyBPFCidrKeyT); ck.Gen {
+		case meta.Gen:
 			p.CIDRs = append(p.CIDRs, fmt.Sprintf("%s/%d", ipToString(ck.Ip), ck.Prefixlen-32))
+		case meta.Gen | genDeny:
+			p.DenyCIDRs = append(p.DenyCIDRs, fmt.Sprintf("%s/%d", ipToString(ck.Ip), ck.Prefixlen-32))
 		}
 	}
 	slices.Sort(p.CIDRs)
-	if len(p.CIDRs) != int(meta.N_cidrs) {
+	slices.Sort(p.DenyCIDRs)
+	if len(p.CIDRs)+len(p.DenyCIDRs) != int(meta.N_cidrs) {
 		return nil, fmt.Errorf("gen %d has %d CIDRs, meta says %d", meta.Gen, len(p.CIDRs), meta.N_cidrs)
 	}
 	if len(p.Ports) != int(meta.N_ports) {
@@ -147,7 +161,9 @@ func samePolicy(a, b *types.Policy) bool {
 	return slices.Equal(a.Exact, b.Exact) && slices.Equal(a.Suffix, b.Suffix) &&
 		slices.Equal(a.Ports, b.Ports) && a.Observe == b.Observe &&
 		slices.Equal(a.Resolvers, b.Resolvers) && slices.Equal(a.Inbound, b.Inbound) &&
-		slices.Equal(a.CIDRs, b.CIDRs)
+		slices.Equal(a.CIDRs, b.CIDRs) && slices.Equal(a.DenyExact, b.DenyExact) &&
+		slices.Equal(a.DenySuffix, b.DenySuffix) && slices.Equal(a.DenyPorts, b.DenyPorts) &&
+		slices.Equal(a.DenyCIDRs, b.DenyCIDRs)
 }
 
 func TestPolicySwapIsAtomic(t *testing.T) {
@@ -160,6 +176,9 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 		{Exact: []string{"e.example.com"}, Resolvers: []string{"1.1.1.1"}},
 		{CIDRs: []string{"10.0.0.0/8", "192.168.1.7/32"}, Ports: []uint16{53}},
 		{CIDRs: []string{"10.1.0.0/16"}, Resolvers: []string{"1.1.1.1"}},
+		{Suffix: []string{"github.com"}, DenyExact: []string{"gist.github.com"}, DenySuffix: []string{"evil.test"},
+			Ports: []uint16{443}, DenyPorts: []uint16{25}, CIDRs: []string{"10.0.0.0/8"}, DenyCIDRs: []string{"10.0.0.5/32"}},
+		{Observe: true, DenyExact: []string{"a.example.com"}, DenyCIDRs: []string{"192.0.2.0/24"}},
 	}
 	f := newFakeMaps()
 	tbl := f.table()
@@ -185,7 +204,8 @@ func TestPolicySwapIsAtomic(t *testing.T) {
 		if !samePolicy(got, want) {
 			t.Fatalf("step %d: live %+v, want %+v", i, got, want)
 		}
-		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports) + len(want.Resolvers) + len(want.Inbound) + len(want.CIDRs); f.entries() != n {
+		if n := len(want.Exact) + len(want.Suffix) + len(want.Ports) + len(want.Resolvers) + len(want.Inbound) + len(want.CIDRs) +
+			len(want.DenyExact) + len(want.DenySuffix) + len(want.DenyPorts) + len(want.DenyCIDRs); f.entries() != n {
 			t.Fatalf("step %d: %d entries in maps, want %d (old generation leaked)", i, f.entries(), n)
 		}
 		before = want

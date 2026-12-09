@@ -26,6 +26,9 @@ const (
 
 	// MaxInbound mirrors MAX_INBOUND in blocky.c.
 	MaxInbound = 64
+
+	// genDeny mirrors GEN_DENY: deny rules are keyed by gen | genDeny.
+	genDeny uint32 = 0x80000000
 )
 
 // policyMap is the subset of *ebpf.Map the policy writer uses.
@@ -37,28 +40,45 @@ type policyMap interface {
 // generation records what was written under one gen, so it can be deleted
 // without iterating the maps and an identical rewrite can be skipped.
 type generation struct {
-	gen       uint32
-	exact     int // entries written so far, for deleteGen
-	suffix    int
-	ports     []uint16
-	resolvers []uint32
-	inbound   []blockyBPFInboundKeyT
-	cidrs     []blockyBPFCidrKeyT
+	gen        uint32
+	exact      int // entries written so far, for deleteGen
+	suffix     int
+	denyExact  int
+	denySuffix int
+	ports      []uint16
+	denyPorts  []uint16
+	resolvers  []uint32
+	inbound    []blockyBPFInboundKeyT
+	cidrs      []blockyBPFCidrKeyT // Gen is gen
+	denyCIDRs  []blockyBPFCidrKeyT // Gen is gen | genDeny
 
 	// The policy itself, to compare with a rewrite. ports, resolvers,
 	// inbound and cidrs are sorted; meta.Gen is gen.
-	exactNames, suffixNames []string
-	meta                    blockyBPFPolicyMetaT
+	exactNames, suffixNames         []string
+	denyExactNames, denySuffixNames []string
+	meta                            blockyBPFPolicyMetaT
+}
+
+func sortCIDRs(c []blockyBPFCidrKeyT) {
+	slices.SortFunc(c, func(a, b blockyBPFCidrKeyT) int {
+		return cmp.Or(cmp.Compare(a.Ip, b.Ip), cmp.Compare(a.Prefixlen, b.Prefixlen))
+	})
 }
 
 func (g *generation) sortSets() {
 	slices.Sort(g.ports)
+	slices.Sort(g.denyPorts)
 	slices.Sort(g.resolvers)
 	slices.SortFunc(g.inbound, func(a, b blockyBPFInboundKeyT) int {
 		return cmp.Or(cmp.Compare(a.Proto, b.Proto), cmp.Compare(a.Port, b.Port))
 	})
-	slices.SortFunc(g.cidrs, func(a, b blockyBPFCidrKeyT) int {
-		return cmp.Or(cmp.Compare(a.Ip, b.Ip), cmp.Compare(a.Prefixlen, b.Prefixlen))
+	sortCIDRs(g.cidrs)
+	sortCIDRs(g.denyCIDRs)
+}
+
+func sameCIDRKeys(a, b []blockyBPFCidrKeyT) bool {
+	return slices.EqualFunc(a, b, func(a, b blockyBPFCidrKeyT) bool {
+		return a.Ip == b.Ip && a.Prefixlen == b.Prefixlen
 	})
 }
 
@@ -69,12 +89,11 @@ func (g generation) samePolicy(o generation) bool {
 	sameInbound := slices.EqualFunc(g.inbound, o.inbound, func(a, b blockyBPFInboundKeyT) bool {
 		return a.Port == b.Port && a.Proto == b.Proto
 	})
-	sameCIDRs := slices.EqualFunc(g.cidrs, o.cidrs, func(a, b blockyBPFCidrKeyT) bool {
-		return a.Ip == b.Ip && a.Prefixlen == b.Prefixlen
-	})
-	return gm == om && sameInbound && sameCIDRs && slices.Equal(g.ports, o.ports) &&
+	return gm == om && sameInbound && sameCIDRKeys(g.cidrs, o.cidrs) && sameCIDRKeys(g.denyCIDRs, o.denyCIDRs) &&
+		slices.Equal(g.ports, o.ports) && slices.Equal(g.denyPorts, o.denyPorts) &&
 		slices.Equal(g.resolvers, o.resolvers) &&
-		slices.Equal(g.exactNames, o.exactNames) && slices.Equal(g.suffixNames, o.suffixNames)
+		slices.Equal(g.exactNames, o.exactNames) && slices.Equal(g.suffixNames, o.suffixNames) &&
+		slices.Equal(g.denyExactNames, o.denyExactNames) && slices.Equal(g.denySuffixNames, o.denySuffixNames)
 }
 
 // policyTable writes per-interface policies so the BPF program never sees a
@@ -106,12 +125,13 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	if quarantine {
 		p = types.Policy{}
 	}
-	if len(p.Exact) > policy.MaxRulesPerKind || len(p.Suffix) > policy.MaxRulesPerKind {
-		return fmt.Errorf("too many rules: %d exact, %d suffix (max %d each)",
-			len(p.Exact), len(p.Suffix), policy.MaxRulesPerKind)
+	for _, names := range [][]string{p.Exact, p.Suffix, p.DenyExact, p.DenySuffix} {
+		if len(names) > policy.MaxRulesPerKind {
+			return fmt.Errorf("too many name rules: %d of one kind (max %d)", len(names), policy.MaxRulesPerKind)
+		}
 	}
-	if len(p.Ports) > policy.MaxPorts {
-		return fmt.Errorf("too many ports: %d (max %d)", len(p.Ports), policy.MaxPorts)
+	if len(p.Ports) > policy.MaxPorts || len(p.DenyPorts) > policy.MaxPorts {
+		return fmt.Errorf("too many ports: %d allowed, %d denied (max %d each)", len(p.Ports), len(p.DenyPorts), policy.MaxPorts)
 	}
 	if len(p.Resolvers) > netns.MaxResolvers {
 		return fmt.Errorf("too many resolvers: %d (max %d)", len(p.Resolvers), netns.MaxResolvers)
@@ -134,16 +154,22 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	if err != nil {
 		return err
 	}
+	denyCIDRs, err := parseCIDRs(p.DenyCIDRs)
+	if err != nil {
+		return err
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	next := generation{
-		ports: slices.Clone(p.Ports), resolvers: resolvers, inbound: inbound, cidrs: cidrs,
+		ports: slices.Clone(p.Ports), denyPorts: slices.Clone(p.DenyPorts),
+		resolvers: resolvers, inbound: inbound, cidrs: cidrs, denyCIDRs: denyCIDRs,
 		exactNames: slices.Clone(p.Exact), suffixNames: slices.Clone(p.Suffix),
+		denyExactNames: slices.Clone(p.DenyExact), denySuffixNames: slices.Clone(p.DenySuffix),
 		meta: buildMeta(p, quarantine, 0),
 	}
-	next.meta.N_cidrs = uint8(len(cidrs))
+	next.meta.N_cidrs = uint8(len(cidrs) + len(denyCIDRs)) //nolint:gosec // at most 2*MaxCIDRs
 	next.sortSets()
 	if cur, ok := t.live[ifindex]; ok && cur.samePolicy(next) {
 		return nil
@@ -155,6 +181,9 @@ func (t *policyTable) write(ifindex uint32, p types.Policy, quarantine bool) err
 	}
 	for i := range next.cidrs {
 		next.cidrs[i].Gen = next.gen
+	}
+	for i := range next.denyCIDRs {
+		next.denyCIDRs[i].Gen = next.gen | genDeny
 	}
 	if err := t.writeGen(&next, p); err != nil {
 		return errors.Join(err, t.deleteGen(next))
@@ -206,27 +235,38 @@ func (t *policyTable) clear(ifindex uint32) error {
 
 // writeGen fills next's counters as it goes so a partial write can be undone.
 func (t *policyTable) writeGen(next *generation, p types.Policy) error {
-	for i, name := range p.Exact {
-		k := blockyBPFRuleKeyT{Gen: next.gen, Idx: uint8(i)}
-		v := buildRuleVal(name)
-		if err := t.exact.Update(&k, &v, ebpf.UpdateAny); err != nil {
-			return fmt.Errorf("policy_exact[%d]: %w", i, err)
-		}
-		next.exact = i + 1
+	names := []struct {
+		m     policyMap
+		what  string
+		gen   uint32
+		names []string
+		n     *int
+	}{
+		{t.exact, "policy_exact", next.gen, p.Exact, &next.exact},
+		{t.suffix, "policy_suffix", next.gen, p.Suffix, &next.suffix},
+		{t.exact, "policy_exact deny", next.gen | genDeny, p.DenyExact, &next.denyExact},
+		{t.suffix, "policy_suffix deny", next.gen | genDeny, p.DenySuffix, &next.denySuffix},
 	}
-	for i, name := range p.Suffix {
-		k := blockyBPFRuleKeyT{Gen: next.gen, Idx: uint8(i)}
-		v := buildRuleVal(name)
-		if err := t.suffix.Update(&k, &v, ebpf.UpdateAny); err != nil {
-			return fmt.Errorf("policy_suffix[%d]: %w", i, err)
+	for _, l := range names {
+		for i, name := range l.names {
+			k := blockyBPFRuleKeyT{Gen: l.gen, Idx: uint8(i)} //nolint:gosec // at most MaxRulesPerKind
+			v := buildRuleVal(name)
+			if err := l.m.Update(&k, &v, ebpf.UpdateAny); err != nil {
+				return fmt.Errorf("%s[%d]: %w", l.what, i, err)
+			}
+			*l.n = i + 1
 		}
-		next.suffix = i + 1
 	}
-	for _, port := range p.Ports {
-		k := blockyBPFPortKeyT{Gen: next.gen, Port: port}
-		v := uint8(1)
-		if err := t.ports.Update(&k, &v, ebpf.UpdateAny); err != nil {
-			return fmt.Errorf("policy_ports[%d]: %w", port, err)
+	for _, l := range []struct {
+		gen   uint32
+		ports []uint16
+	}{{next.gen, p.Ports}, {next.gen | genDeny, p.DenyPorts}} {
+		for _, port := range l.ports {
+			k := blockyBPFPortKeyT{Gen: l.gen, Port: port}
+			v := uint8(1)
+			if err := t.ports.Update(&k, &v, ebpf.UpdateAny); err != nil {
+				return fmt.Errorf("policy_ports[%d]: %w", port, err)
+			}
 		}
 	}
 	for _, ip := range next.resolvers {
@@ -242,7 +282,7 @@ func (t *policyTable) writeGen(next *generation, p types.Policy) error {
 			return fmt.Errorf("policy_inbound[%d/%d]: %w", k.Port, k.Proto, err)
 		}
 	}
-	for _, k := range next.cidrs {
+	for _, k := range slices.Concat(next.cidrs, next.denyCIDRs) {
 		v := uint8(1)
 		if err := t.cidrs.Update(&k, &v, ebpf.UpdateAny); err != nil {
 			return fmt.Errorf("policy_cidrs: %w", err)
@@ -258,14 +298,26 @@ func (t *policyTable) deleteGen(g generation) error {
 			errs = append(errs, fmt.Errorf("delete %s: %w", what, err))
 		}
 	}
-	for i := 0; i < g.exact; i++ {
-		del(t.exact, &blockyBPFRuleKeyT{Gen: g.gen, Idx: uint8(i)}, fmt.Sprintf("policy_exact[%d]", i))
-	}
-	for i := 0; i < g.suffix; i++ {
-		del(t.suffix, &blockyBPFRuleKeyT{Gen: g.gen, Idx: uint8(i)}, fmt.Sprintf("policy_suffix[%d]", i))
+	for _, l := range []struct {
+		m    policyMap
+		what string
+		gen  uint32
+		n    int
+	}{
+		{t.exact, "policy_exact", g.gen, g.exact},
+		{t.suffix, "policy_suffix", g.gen, g.suffix},
+		{t.exact, "policy_exact deny", g.gen | genDeny, g.denyExact},
+		{t.suffix, "policy_suffix deny", g.gen | genDeny, g.denySuffix},
+	} {
+		for i := 0; i < l.n; i++ {
+			del(l.m, &blockyBPFRuleKeyT{Gen: l.gen, Idx: uint8(i)}, fmt.Sprintf("%s[%d]", l.what, i)) //nolint:gosec // at most MaxRulesPerKind
+		}
 	}
 	for _, port := range g.ports {
 		del(t.ports, &blockyBPFPortKeyT{Gen: g.gen, Port: port}, fmt.Sprintf("policy_ports[%d]", port))
+	}
+	for _, port := range g.denyPorts {
+		del(t.ports, &blockyBPFPortKeyT{Gen: g.gen | genDeny, Port: port}, fmt.Sprintf("policy_ports deny[%d]", port))
 	}
 	for _, ip := range g.resolvers {
 		del(t.resolvers, &blockyBPFResolverKeyT{Gen: g.gen, Ip: ip}, "policy_resolvers")
@@ -273,7 +325,7 @@ func (t *policyTable) deleteGen(g generation) error {
 	for _, k := range g.inbound {
 		del(t.inbound, &k, "policy_inbound")
 	}
-	for _, k := range g.cidrs {
+	for _, k := range slices.Concat(g.cidrs, g.denyCIDRs) {
 		del(t.cidrs, &k, "policy_cidrs")
 	}
 	return errors.Join(errs...)
@@ -295,6 +347,9 @@ func buildMeta(p types.Policy, quarantine bool, gen uint32) blockyBPFPolicyMetaT
 		N_suffix: uint8(len(p.Suffix)),
 		N_ports:  uint8(len(p.Ports)),
 		Gen:      gen,
+
+		N_denyExact:  uint8(len(p.DenyExact)),
+		N_denySuffix: uint8(len(p.DenySuffix)),
 	}
 	switch {
 	case quarantine:

@@ -74,6 +74,22 @@
 #define REASON_IPV6_BLOCKED       11
 #define REASON_DNS_BLOCKED        12
 #define REASON_CIDR_ALLOWED       13
+#define REASON_SNI_DENIED         14
+#define REASON_PORT_DENIED        15
+#define REASON_CIDR_DENIED        16
+
+/* Deny rules live in the same maps as allow rules, keyed by gen | GEN_DENY.
+ * Gens come from a counter that never gets near bit 31. */
+#define GEN_DENY 0x80000000u
+
+/* parse_sni sets this bit in *out_len when the name was longer than
+ * MAX_NAME_LEN: the buffer then holds its last NAME_BUF_LEN bytes. */
+#define SNI_TRUNC    0x80
+#define SNI_LEN_MASK 0x3f
+
+#define MATCH_NONE  0
+#define MATCH_ALLOW 1
+#define MATCH_DENY  2
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -83,8 +99,9 @@ struct policy_meta_t {
     __u8 n_suffix;
     __u8 n_ports; /* 0 = legacy mode (DNS+443 hardcoded); >0 = port allowlist */
     __u8 observe; /* 1 = observe-only: emit but never drop */
-    __u8 n_cidrs;
-    __u8 _pad[2];
+    __u8 n_cidrs; /* allow and deny entries */
+    __u8 n_deny_exact;
+    __u8 n_deny_suffix;
     __u32 gen;
 };
 
@@ -229,8 +246,8 @@ struct {
     __uint(map_flags, BPF_F_NO_PREALLOC);
 } policy_inbound SEC(".maps");
 
-/* Value 1 = allow. Other values are reserved (a future "except" would be a
- * longer deny prefix; longest match wins). */
+/* Value 1. Allow ranges are keyed by gen, deny ranges by gen | GEN_DENY, so a
+ * deny beats an allow whatever their prefix lengths. */
 struct {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __type(key, struct cidr_key_t);
@@ -689,13 +706,18 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
             if (name_type != 0x00) return -1;
             __u16 name_len;
             LD_U16(sn_off + 3u, name_len);
-            if (name_len == 0 || name_len > MAX_NAME_LEN) return -1;
+            if (name_len == 0) return -1;
             __u32 name_off = sn_off + 5u;
 
             __u32 n = name_len;
-            if (n > MAX_NAME_LEN) n = MAX_NAME_LEN;
-            /* Load the entire (padded) name buffer in one helper call. */
-            if (bpf_skb_load_bytes(skb, name_off, out, NAME_BUF_LEN) < 0) {
+            __u8 trunc = 0;
+            if (n > MAX_NAME_LEN) {
+                /* Keep the tail: wildcard rules can match it, exact ones never do. */
+                if (bpf_skb_load_bytes(skb, name_off + n - NAME_BUF_LEN, out, NAME_BUF_LEN) < 0)
+                    return -1;
+                n = NAME_BUF_LEN;
+                trunc = SNI_TRUNC;
+            } else if (bpf_skb_load_bytes(skb, name_off, out, NAME_BUF_LEN) < 0) {
                 /* If the packet has fewer than NAME_BUF_LEN bytes left,
                  * load only n bytes (n is bounded to MAX_NAME_LEN). */
                 for (__u32 j = 0; j < NAME_BUF_LEN; j++) {
@@ -712,7 +734,7 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
                 if (c >= 'A' && c <= 'Z') c += 32;
                 out[j & NAME_BUF_MASK] = c;
             }
-            *out_len = (__u8)n;
+            *out_len = (__u8)n | trunc;
             return 0;
         }
         off += 4u + (__u32)ext_len;
@@ -724,94 +746,96 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
 #undef LD_U8
 #undef LD_U16
 
-static __always_inline int name_equal(const char *a, __u32 a_len, const char *b, __u32 b_len)
-{
-    if (a_len != b_len) return 0;
-    if (a_len == 0 || a_len > MAX_NAME_LEN) return 0;
-    for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
-        if (i >= a_len) break;
-        __u32 idx = i & NAME_BUF_MASK;
-        if (a[idx] != b[idx]) return 0;
-    }
-    return 1;
-}
-
-static __always_inline int suffix_match(const char *sni, __u32 sni_len, const char *suf,
-                                        __u32 suf_len)
-{
-    if (suf_len == 0 || suf_len > MAX_NAME_LEN) return 0;
-    if (sni_len < suf_len) return 0;
-    if (sni_len > MAX_NAME_LEN) return 0;
-    if (sni_len == suf_len) {
-        return name_equal(sni, sni_len, suf, suf_len);
-    }
-    /* sni_len > suf_len: require '.' boundary just before the tail */
-    __u32 boundary = (sni_len - suf_len - 1) & NAME_BUF_MASK;
-    if (sni[boundary] != '.') return 0;
-    __u32 off = sni_len - suf_len;
-    for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
-        if (i >= suf_len) break;
-        __u32 idx = (off + i) & NAME_BUF_MASK;
-        __u32 sidx = i & NAME_BUF_MASK;
-        if (sni[idx] != suf[sidx]) return 0;
-    }
-    return 1;
-}
-
-/* Callback context for bpf_loop. */
+/* Callback context for bpf_loop. Rules are walked deny first, so the first
+ * match decides: deny exact, deny suffix, allow exact, allow suffix. */
 struct match_ctx_t {
     char sni[NAME_BUF_LEN];
-    __u32 sni_len;
+    __u32 sni_len; /* bytes in sni, at most NAME_BUF_LEN */
     __u32 gen;
-    __u8 kind; /* 0 = exact, 1 = suffix */
-    __u8 found;
+    __u32 end_deny_exact; /* cumulative index bounds of the four rule lists */
+    __u32 end_deny_suffix;
+    __u32 end_exact;
+    __u8 trunc; /* sni is the tail of a longer name */
+    __u8 found; /* MATCH_* */
 };
+
+/* A suffix rule "example.com" (from *.example.com) matches example.com and
+ * any name ending in ".example.com". */
+static __always_inline int rule_matches(const struct match_ctx_t *ctx, const struct rule_val_t *v,
+                                        int suffix)
+{
+    __u32 n = ctx->sni_len;
+    __u32 sl = v->len;
+    if (sl == 0 || sl > MAX_NAME_LEN || n > NAME_BUF_LEN || n < sl) return 0;
+    __u32 off = 0;
+    if (!suffix) {
+        if (ctx->trunc || n != sl) return 0;
+    } else if (n > sl) {
+        if (ctx->sni[(n - sl - 1) & NAME_BUF_MASK] != '.') return 0;
+        off = n - sl;
+    }
+    for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
+        if (i >= sl) break;
+        if (ctx->sni[(off + i) & NAME_BUF_MASK] != v->name[i & NAME_BUF_MASK]) return 0;
+    }
+    return 1;
+}
 
 static long match_cb(__u32 index, struct match_ctx_t *ctx)
 {
     struct rule_key_t k = {};
-    k.gen = ctx->gen;
-    k.idx = (__u8)index;
+    __u8 verdict = MATCH_DENY;
+    int suffix = 0;
+    k.gen = ctx->gen | GEN_DENY;
+    if (index < ctx->end_deny_exact) {
+        k.idx = (__u8)index;
+    } else if (index < ctx->end_deny_suffix) {
+        k.idx = (__u8)(index - ctx->end_deny_exact);
+        suffix = 1;
+    } else if (index < ctx->end_exact) {
+        k.idx = (__u8)(index - ctx->end_deny_suffix);
+        k.gen = ctx->gen;
+        verdict = MATCH_ALLOW;
+    } else {
+        k.idx = (__u8)(index - ctx->end_exact);
+        k.gen = ctx->gen;
+        verdict = MATCH_ALLOW;
+        suffix = 1;
+    }
 
     struct rule_val_t *v;
-    if (ctx->kind == 0) {
-        v = bpf_map_lookup_elem(&policy_exact, &k);
-        if (v && name_equal(ctx->sni, ctx->sni_len, v->name, v->len)) {
-            ctx->found = 1;
-            return 1;
-        }
-    } else {
+    if (suffix) {
         v = bpf_map_lookup_elem(&policy_suffix, &k);
-        if (v && suffix_match(ctx->sni, ctx->sni_len, v->name, v->len)) {
-            ctx->found = 1;
-            return 1;
-        }
+    } else {
+        v = bpf_map_lookup_elem(&policy_exact, &k);
+    }
+    if (v && rule_matches(ctx, v, suffix)) {
+        ctx->found = verdict;
+        return 1;
     }
     return 0;
 }
 
-static __always_inline int match_policy(const struct policy_meta_t *m, const char *sni,
-                                        __u8 sni_len)
+/* match_names returns MATCH_DENY, MATCH_ALLOW or MATCH_NONE for an SNI as
+ * parse_sni returned it (sni_len may carry SNI_TRUNC). */
+static __always_inline int match_names(const struct policy_meta_t *m, const char *sni, __u8 sni_len)
 {
     struct match_ctx_t ctx = {};
     ctx.gen = m->gen;
-    ctx.sni_len = sni_len;
-    __u32 n = sni_len > NAME_BUF_LEN ? NAME_BUF_LEN : sni_len;
+    ctx.trunc = (sni_len & SNI_TRUNC) ? 1 : 0;
+    __u32 n = sni_len & SNI_LEN_MASK;
+    if (n > NAME_BUF_LEN) n = NAME_BUF_LEN;
+    ctx.sni_len = n;
     for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
         if (i >= n) break;
         ctx.sni[i & NAME_BUF_MASK] = sni[i & NAME_BUF_MASK];
     }
-
-    ctx.kind = 0;
-    ctx.found = 0;
-    bpf_loop(m->n_exact, match_cb, &ctx, 0);
-    if (ctx.found) return 1;
-
-    /* Suffix matching deferred. Tracked in TODO: implement either via
-     * fnv1a-hashed dot-boundary tails (BPF) or via userspace DNS-proxy.
-     * Currently suffix policies still parse and load but always miss.
-     */
-    return 0;
+    ctx.end_deny_exact = m->n_deny_exact;
+    ctx.end_deny_suffix = ctx.end_deny_exact + m->n_deny_suffix;
+    ctx.end_exact = ctx.end_deny_suffix + m->n_exact;
+    __u32 total = ctx.end_exact + m->n_suffix;
+    bpf_loop(total, match_cb, &ctx, 0);
+    return ctx.found;
 }
 
 /* Insert a verdict into the connection-tracking map. Wrapped to keep the call
@@ -931,15 +955,35 @@ int blocky_egress(struct __sk_buff *skb)
         }
     }
 
-    /* A CIDR rule allows any flow to its range, before the port gate and
-     * SNI. DNS queries still go on to the QNAME parser below. */
+    /* Deny rules beat every allow rule and apply in observe mode too. */
     int cidr_ok = 0;
     if (m->n_cidrs > 0) {
+        struct cidr_key_t dk = {.prefixlen = 64, .gen = m->gen | GEN_DENY, .ip = dip};
+        if (bpf_map_lookup_elem(&policy_cidrs, &dk)) {
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_CIDR_DENIED, 0, 0);
+            ct_put(&ck, VERDICT_DENY);
+            return TC_ACT_SHOT;
+        }
         struct cidr_key_t lk = {.prefixlen = 64, .gen = m->gen, .ip = dip};
-        __u8 *cv = bpf_map_lookup_elem(&policy_cidrs, &lk);
-        cidr_ok = cv && *cv == 1;
+        cidr_ok = bpf_map_lookup_elem(&policy_cidrs, &lk) != 0;
     }
-    if (cidr_ok && !is_dns_query) {
+    if (proto == IPPROTO_TCP || proto == IPPROTO_UDP) {
+        struct port_key_t dpk = {.gen = m->gen | GEN_DENY, .port = dport};
+        if (bpf_map_lookup_elem(&policy_ports, &dpk)) {
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_PORT_DENIED, 0, 0);
+            ct_put(&ck, VERDICT_DENY);
+            return TC_ACT_SHOT;
+        }
+    }
+
+    __u32 allow_names = (__u32)m->n_exact + m->n_suffix;
+    __u32 deny_names = (__u32)m->n_deny_exact + m->n_deny_suffix;
+    int tls443 = (proto == IPPROTO_TCP && dport == 443);
+
+    /* A CIDR rule allows any flow to its range, before the port gate and
+     * SNI. DNS queries still go on to the QNAME parser below, and HTTPS goes
+     * on to the SNI check when a name is denied. */
+    if (cidr_ok && !is_dns_query && !(tls443 && deny_names > 0)) {
         emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_CIDR_ALLOWED, 0, 0);
         ct_put(&ck, VERDICT_ALLOW);
         return TC_ACT_OK;
@@ -978,9 +1022,8 @@ int blocky_egress(struct __sk_buff *skb)
                 return TC_ACT_SHOT;
             }
         }
-        /* Without names (a CIDR-only policy) HTTPS is not exempt either. */
-        int is_https = (proto == IPPROTO_TCP && dport == 443 &&
-                        ((m->n_exact + m->n_suffix) > 0 || m->observe));
+        /* Without allowed names (a CIDR-only policy) HTTPS is not exempt. */
+        int is_https = tls443 && (allow_names > 0 || m->observe);
         if (!is_dns && !is_https) {
             if (m->observe) {
                 emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
@@ -1016,9 +1059,12 @@ int blocky_egress(struct __sk_buff *skb)
 
     /* TCP/443 with a non-empty domain list ⇒ SNI matching applies. We also
      * parse SNI in observe-only mode so the dashboard sees which domains a
-     * container is talking to even though every flow is allowed. */
-    int sni_active =
-        (proto == IPPROTO_TCP && dport == 443 && ((m->n_exact + m->n_suffix) > 0 || m->observe));
+     * container is talking to even though every flow is allowed. A flow the
+     * port gate or a CIDR already allowed only goes through the deny names;
+     * without a parsable SNI it keeps that verdict. */
+    int sni_active = tls443 && (allow_names > 0 || deny_names > 0 || m->observe);
+    int passed = m->observe || cidr_ok || allow_names == 0;
+    __u8 pass_reason = cidr_ok ? REASON_CIDR_ALLOWED : REASON_PORT_ALLOWED;
     if (sni_active) {
         __u32 payload_off = sizeof(struct ethhdr) + ip_hlen + tcp_hlen;
         /* SYN/ACK/FIN with no TLS payload: pass, marking the flow pending
@@ -1033,9 +1079,8 @@ int blocky_egress(struct __sk_buff *skb)
         __u8 sni_len = 0;
         int rc = parse_sni(skb, payload_off, sni_buf, &sni_len);
         if (rc != 0 || sni_len == 0) {
-            if (m->observe) {
-                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_PORT_ALLOWED, 0,
-                     0);
+            if (passed) {
+                emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, pass_reason, 0, 0);
                 ct_put(&ck, VERDICT_ALLOW);
                 return TC_ACT_OK;
             }
@@ -1044,16 +1089,17 @@ int blocky_egress(struct __sk_buff *skb)
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
-        if (match_policy(m, sni_buf, sni_len)) {
-            ct_put(&ck, VERDICT_ALLOW);
-            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf,
+        int r = match_names(m, sni_buf, sni_len);
+        if (r == MATCH_DENY) {
+            ct_put(&ck, VERDICT_DENY);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_SNI_DENIED, sni_buf,
                  sni_len);
-            return TC_ACT_OK;
+            return TC_ACT_SHOT;
         }
-        if (m->observe) {
+        if (r == MATCH_ALLOW || passed) {
+            __u8 reason = (r == MATCH_ALLOW || m->observe) ? REASON_SNI_ALLOWED : pass_reason;
             ct_put(&ck, VERDICT_ALLOW);
-            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, REASON_SNI_ALLOWED, sni_buf,
-                 sni_len);
+            emit(ifindex, sip, dip, sport, dport, proto, VERDICT_ALLOW, reason, sni_buf, sni_len);
             return TC_ACT_OK;
         }
         ct_put(&ck, VERDICT_DENY);
