@@ -503,6 +503,10 @@ at `/api/v1/openapi.json` (docs at `/api/v1/docs`) and committed as
 | GET    | `/api/v1/dns/cache`          | IP→name mappings learned from DNS.                                       |
 | GET    | `/api/v1/graph`              | Connection graph (the Map page). `window=`, `container=`, `verdict=allow\|drop`, `include_dns=`, `include_ip=`, `limit=`; ETag. |
 | GET    | `/api/v1/graph/flows`        | Recent flows behind a graph edge: `container=`, `node=`.                 |
+| GET    | `/api/v1/containers/{id}/history` | A container's flows per minute (`range=1h`) or hour (`24h`, `7d`), allowed/blocked/observed; `direction=`. |
+| GET    | `/api/v1/containers/{id}/destinations` | Domains and IPs it reached: port, protocol, direction, first/last seen, counts, verdict, matching rule; `range=`, `search=`, `direction=`. |
+| GET    | `/api/v1/destinations`       | The same across containers, with a container count; `range=`, `search=`, `direction=`. |
+| GET    | `/api/v1/destinations/{host}/stats` | One domain's or IP's flows over time, unique containers, ports, addresses and containers. |
 | GET    | `/api/v1/settings`           | `auth_enabled`, `lock_api_objects` and limits.                           |
 | POST   | `/api/v1/auth/token`         | Bearer token for the admin user.                                         |
 | GET    | `/api/v1/tap`                | WebSocket; per-flow events. Query params: `container=`, `verdict=allow\|drop`. |
