@@ -101,7 +101,7 @@
 
 - htmx, its ws extension and uPlot are vendored in `static/vendor`, not loaded from a CDN. Reference assets only through `static.URL(name)`: content-hashed, served pre-gzipped with `Cache-Control: immutable`.
 - Live rows are out-of-band swaps by the ws extension; `htmx:beforeSwap` never fires for them. Cancel `htmx:wsBeforeMessage` to drop them (pause).
-- WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`.
+- WS replay sends at most `maxReplayRows` (ws.go), which must equal `MAX_ROWS` in app.js. A filter message replays the flow cache under the new filter; app.js clears the table on `htmx:wsConfigSend`, and the server starts each filter replay with `<!--blocky:reset-->`: two sends in a row (a text field's blur `change`, then a checkbox) otherwise leave the first replay's rows, which arrive after the second clear.
 - `--text-faint` is the lowest-contrast text colour; keep it ≥ 4.5:1 on `--bg-elev` and `--bg-sunken` in both themes (axe `color-contrast`).
 - Observe-mode flows are all emitted as `allow` (`sni-allowed`/`port-allowed`/`cidr-allowed`); "would block" is computed from `Object.Passes`, never read from the event.
 - Live-traffic policy controls share one CSS class per (container, target) (`ctlKey`); on every store change the `/ws` handler re-sends the ones it rendered as `hx-swap-oob="outerHTML:.pc-…"` (htmx 1.9 swaps every match), but only controls whose state changed: the store notifies on every Docker event (label resync), and a button replaced between mousedown and mouseup gets no click. Pause drops only messages starting with `<tbody`.

@@ -63,7 +63,11 @@ func TestWSReplaysNewestMatchingRows(t *testing.T) {
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"verdict":"drop"}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range read(120, true) {
+	replay := read(121, true)
+	if replay[0] != resetMessage {
+		t.Fatalf("filter replay starts with %.80q, want the reset marker", replay[0])
+	}
+	for _, row := range replay[1:] {
 		if !strings.Contains(row, `data-verdict="drop"`) {
 			t.Fatalf("filter replay sent %q", row)
 		}
