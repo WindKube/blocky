@@ -107,6 +107,8 @@ func TestIngress(t *testing.T) {
 
 	// Live traffic: rows carry their direction and filter by it.
 	goTo(t, page, d.URL+"/traffic")
+	// Filters typed before the WebSocket opens are lost: wait for the replay.
+	must(t, expectVisible(page.Locator("#flow-rows tr").First()))
 	must(t, page.Locator("#filters input[name=container]").Fill("blocky-e2e-ingress"))
 	must(t, page.Locator("#filters input[name=direction][value=ingress]").Check())
 	inRows := page.Locator("#flow-rows tr[data-direction=ingress][data-container='" + srv.Name + "']")
