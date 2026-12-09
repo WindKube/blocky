@@ -88,7 +88,8 @@ func New(cfg config.Config, log zerolog.Logger, d Deps) (*Server, error) {
 		engine.HandleContext(c)
 	})
 
-	web.New(log, d.Hub, d.Rec, d.DNS, cfg, d.Store, a).WithExclusions(d.Exclusions, d.Excluded).Register(engine)
+	web.New(log, d.Hub, d.Rec, d.DNS, cfg, d.Store, a).WithExclusions(d.Exclusions, d.Excluded).
+		WithHistory(d.History).Register(engine)
 
 	return &Server{
 		cfg:    cfg,

@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -42,7 +43,7 @@ templ containerRow(row ContainerRow) {
 			<div class="cont">
 				<div class="cont__icon">{ FirstUpper(c.Name) }</div>
 				<div style="display:flex; flex-direction:column; min-width:0;">
-					<span class="cont__name">{ c.Name }</span>
+					<a class="cont__name" href={ templ.SafeURL("/containers/" + url.PathEscape(c.Name)) }>{ c.Name }</a>
 					<span class="cont__id mono">{ ShortID(c.ID) } · up { FormatUptime(c.CreatedAt) }</span>
 				</div>
 			</div>
@@ -97,6 +98,11 @@ templ containerRow(row ContainerRow) {
 			</div>
 		</td>
 	</tr>
+}
+
+// StatusBadge shows a container's reconciler status.
+templ StatusBadge(status string) {
+	@statusBadge(status)
 }
 
 templ statusBadge(status string) {

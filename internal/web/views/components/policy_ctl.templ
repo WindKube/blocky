@@ -37,6 +37,13 @@ type Undo struct {
 	Vals map[string]string
 }
 
+// PolicyCtls renders controls in place, for pages other than live traffic.
+templ PolicyCtls(cs []PolicyCtl) {
+	for _, c := range cs {
+		@policyCtl(c, false)
+	}
+}
+
 // PolicyCtlUpdate re-renders every copy of a control after a policy change.
 templ PolicyCtlUpdate(c PolicyCtl) {
 	@policyCtl(c, true)

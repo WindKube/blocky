@@ -825,3 +825,6 @@ button, input, select { font-family: inherit; color: inherit; }
 }
 .toast.is-error { border-color: var(--block-border); }
 .toast__text { flex: 1; }
+
+a.cont__name { color: inherit; text-decoration: none; }
+a.cont__name:hover { text-decoration: underline; }

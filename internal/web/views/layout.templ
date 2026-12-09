@@ -15,6 +15,8 @@ type PageMeta struct {
 	Crumbs string
 	Range  string
 	Live   bool
+	// Charts loads uPlot without the live stream.
+	Charts bool
 }
 
 // Layout renders the page chrome shared by every dashboard route. The body of
@@ -27,7 +29,7 @@ templ Layout(meta PageMeta) {
 			<meta name="viewport" content="width=device-width,initial-scale=1"/>
 			<title>blocky · { meta.Title }</title>
 			<link rel="stylesheet" href={ static.URL("tailwind.css") }/>
-			if meta.Live {
+			if meta.Live || meta.Charts {
 				<link rel="stylesheet" href={ static.URL("vendor/uPlot.min.css") }/>
 			}
 			<script>
@@ -43,6 +45,8 @@ templ Layout(meta PageMeta) {
 			<script defer src={ static.URL("vendor/htmx.min.js") }></script>
 			if meta.Live {
 				<script defer src={ static.URL("vendor/htmx-ws.js") }></script>
+			}
+			if meta.Live || meta.Charts {
 				<script defer src={ static.URL("vendor/uPlot.iife.min.js") }></script>
 			}
 			<script defer src={ static.URL("app.js") }></script>

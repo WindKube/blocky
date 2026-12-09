@@ -263,6 +263,11 @@ func (h *Handler) toastError(c *gin.Context, name string, err error) {
 
 func (h *Handler) toast(c *gin.Context, t components.Toast) {
 	c.Writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if t.Error == "" {
+		// History pages refresh their controls on it; live traffic gets
+		// control updates over its WebSocket.
+		c.Writer.Header().Set("HX-Trigger", "blocky-policy-changed")
+	}
 	c.Status(http.StatusOK)
 	_ = components.PolicyToast(t).Render(c.Request.Context(), c.Writer)
 }

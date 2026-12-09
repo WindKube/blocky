@@ -1362,3 +1362,6 @@ button, input, select {
     }
   }
 }
+
+a.cont__name { color: inherit; text-decoration: none; }
+a.cont__name:hover { text-decoration: underline; }
