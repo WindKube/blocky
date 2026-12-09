@@ -170,6 +170,23 @@ func (c *Client) HTTPHost(t *testing.T, host string) bool {
 	return c.curl(t, "http://"+host+"/", "--resolve", host+":80:"+c.peers.TargetIP)
 }
 
+// Curl runs curl with args (quiet, 3 s timeout) and reports whether it
+// succeeded.
+func (c *Client) Curl(t *testing.T, args ...string) bool {
+	t.Helper()
+	return c.curl(t, args...)
+}
+
+// RawHTTP writes parts to the target's port 80 one second apart, so each
+// goes out in its own TCP segment, and reports whether a 200 came back.
+// Escapes like \r\n in parts are interpreted.
+func (c *Client) RawHTTP(t *testing.T, parts ...string) bool {
+	t.Helper()
+	script := `(for p; do printf "%b" "$p"; sleep 1; done; sleep 2) | nc -w 4 ` + c.peers.TargetIP + ` 80`
+	_, out := c.exec(t, append([]string{"sh", "-c", script, "sh"}, parts...)...)
+	return strings.Contains(out, " 200 ")
+}
+
 // HTTPTo fetches http://addr/ and reports whether it succeeded.
 func (c *Client) HTTPTo(t *testing.T, addr string) bool {
 	t.Helper()
@@ -189,13 +206,19 @@ func (c *Client) curl(t *testing.T, args ...string) bool {
 
 func (c *Client) run(t *testing.T, cmd ...string) bool {
 	t.Helper()
+	ok, _ := c.exec(t, cmd...)
+	return ok
+}
+
+func (c *Client) exec(t *testing.T, cmd ...string) (bool, string) {
+	t.Helper()
 	code, out, err := c.c.Exec(context.Background(), cmd, tcexec.Multiplexed())
 	if err != nil {
 		t.Fatalf("exec %v: %v", cmd, err)
 	}
 	b, _ := io.ReadAll(out)
 	t.Logf("%s: %s → exit %d %s", c.Name, strings.Join(cmd, " "), code, strings.TrimSpace(string(b)))
-	return code == 0
+	return code == 0, string(b)
 }
 
 func start(t *testing.T, req testcontainers.ContainerRequest) testcontainers.Container {
