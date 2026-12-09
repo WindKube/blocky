@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadSettingsFromFileAndEnv(t *testing.T) {
@@ -107,5 +108,27 @@ func TestScopeSelectedObserveList(t *testing.T) {
 	t.Setenv("BLOCKY_OBSERVE", "")
 	if cfg, err = Load(""); err != nil || len(cfg.Observe) != 0 {
 		t.Errorf("empty BLOCKY_OBSERVE: observe %q, err %v", cfg.Observe, err)
+	}
+}
+
+func TestHistoryRetention(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil || cfg.HistoryRetention != DefaultHistoryRetention {
+		t.Fatalf("default retention = %v, err = %v", cfg.HistoryRetention, err)
+	}
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	if err := os.WriteFile(path, []byte("settings:\n  history-retention: 72h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(path); err != nil || cfg.HistoryRetention != 72*time.Hour {
+		t.Fatalf("file retention = %v, err = %v", cfg.HistoryRetention, err)
+	}
+	t.Setenv("BLOCKY_HISTORY_RETENTION", "24h")
+	if cfg, err = Load(path); err != nil || cfg.HistoryRetention != 24*time.Hour {
+		t.Fatalf("env retention = %v, err = %v", cfg.HistoryRetention, err)
+	}
+	t.Setenv("BLOCKY_HISTORY_RETENTION", "5m")
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load accepted a retention under 1h")
 	}
 }

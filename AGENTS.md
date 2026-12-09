@@ -169,3 +169,16 @@
 - One YAML file, two readers (`File`, `FileExclusions`), each with its own `poller`: a shared change hash would let one reader hide a change from the other. A document with neither `containers:` nor `exclusions:` after the first load is a cut write.
 - IDs are `exclude.ID(container, canonical match)`; canonicalize before comparing (`10.0.0.1/32` == `10.0.0.1`). Changing match or container changes the ID (PUT returns the new one).
 - The e2e job doesn't run `go generate`: `./e2e` must not import anything that reaches `internal/bpf` (`internal/exclude` does). Check with `go list -deps -tags e2e ./e2e | grep internal/bpf`.
+
+## Traffic history (`internal/history`)
+
+- SQLite through `modernc.org/sqlite` (pure Go: the image is `CGO_ENABLED=0`), at `$BLOCKY_DATA_DIR/history.db`. A failed `Open` logs and disables history; the daemon keeps running.
+- `Store.Observe` is a hub observer (`Hub.AddObserver`, after the exclusion filter, under the hub lock): it only adds to an in-memory map keyed by (destination, minute), capped at `maxPending` (overflow counted in `Dropped`). `Run` writes it every 5s in one transaction. Never touch the DB from `Observe`. Writes use `context.WithoutCancel`: `flush` takes the pending map first, so a write cut by shutdown would lose it.
+- One data model: `dests` (one row per container, direction, host, port, proto, reply) plus `minutes` and `hours` counts keyed by `dests.id`. Every flush upserts both tables, so there is no rollup job; `prune` deletes minutes older than 2h, hours older than the retention, then destinations without hours. Container series, a container's destination list, the cross-container `Hosts` list and `HostStats` all aggregate the same rows. 1h reads `minutes`, 24h/7d read `hours`.
+- Keyed by container *name* (like policies). Host is the lower-cased SNI/DNS name, else the IP, else `ipv6`. DNS queries are keyed by the queried name on port 53. A flow whose source port is an exposed port (`Policy.Inbound`) is keyed by that port with `reply` (same reason as the graph's `reply`).
+- `direction` is in the unique key from the start (all `egress` so far) so ingress needs no migration. A schema change bumps `schemaVersion`: the old tables are dropped, not migrated.
+- Verdict classes: `blocked` = kernel drop, `observed` = allow from a container whose `Policy.Observe` is set, else `allowed`.
+- The per-container cap (`BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER`) folds new destinations into a `kind=other` row (`OtherHost`); cross-container queries leave those rows out. `counts` (destinations per container) and the `dests` cache belong to the writer goroutine and are reloaded by `dropEmpty`.
+- Exclusion changes call `Store.Purge` (non-blocking, coalesced): it zeroes the allowed+observed or blocked counts of each destination whose synthetic event is hidden (every recorded IP of a domain must be hidden, like `Graph.Purge`), then drops empty rows.
+- `BLOCKY_HISTORY_RETENTION` has no `envDefault`, for the same reason as `Scope`: `withFileSettings` re-runs `env.Parse`. `Load` defaults it to 168h.
+- In SQL aggregates, SQLite takes bare columns from the row holding `MAX(...)`: `Hosts` relies on it for the verdict of the most recent flow.

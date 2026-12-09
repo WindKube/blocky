@@ -343,6 +343,22 @@ ownership as policies. An exclusion is identified by its match and container.
 At most 256 are in effect. The kernel's parsers keep names up to 31
 characters, so a domain exclusion can't match a longer one.
 
+### Traffic history
+
+Live traffic and the map only hold recent flows in memory. The traffic
+history keeps each container's past traffic in `$BLOCKY_DATA_DIR/history.db`
+(SQLite), across restarts: flows per minute for the last two hours and per
+hour for `BLOCKY_HISTORY_RETENTION` (default 7 days), split into allowed,
+blocked and observed (flows of an observe-mode container), and one row per
+destination (domain or IP, port, protocol, direction) with first and last
+seen. It stores counts, not single flows, so its size depends on how many
+destinations containers reach, not on how much traffic they send; a
+container's destinations beyond `BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER` are
+counted as one "other destinations" row. Excluded traffic is never recorded,
+and adding an exclusion removes what it matches from the history as well.
+The history is keyed by container name, so a recreated container keeps it.
+If the file can't be opened, blocky logs an error and runs without history.
+
 ### Scope
 
 `BLOCKY_SCOPE` picks which containers blocky watches:
@@ -553,10 +569,12 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_GRAPH_MAX_EDGES`         | `20000`                       | Connection map edges kept; the least recently seen go first. |
 | `BLOCKY_GRAPH_MAX_DEST_PER_CONTAINER` | `1000`                   | Destinations per container; more are counted as one "other" node. |
 | `BLOCKY_GRAPH_RETENTION`         | `24h`                         | Connection map edges idle this long are dropped. |
+| `BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER` | `1000`                 | Destinations per container in the traffic history; more are counted as one "other destinations" row. |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
-| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
+| `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies, the API token key and the traffic history. |
 | `BLOCKY_SCOPE`                   | `labeled`                     | `labeled`, `all` or `selected`, see [Scope](#scope). |
 | `BLOCKY_OBSERVE`                 | unset                         | Container names `selected` observes, comma-separated. |
+| `BLOCKY_HISTORY_RETENTION`       | `168h`                        | How long the traffic history is kept, see [Traffic history](#traffic-history). At least `1h`. |
 | `BLOCKY_LOCK_API_OBJECTS`        | `false`                       | Make API policies read-only in the dashboard. |
 | `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
 | `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |
@@ -568,13 +586,14 @@ and is cut with reason `tls-parse-failed`, so size it above the number of
 concurrent flows on the host. A new TCP connection (SYN) is always judged
 again, even if its 5-tuple has a cached verdict.
 
-The last six can also be set in the YAML config file; the environment wins.
+The last seven can also be set in the YAML config file; the environment wins.
 They are read at startup only:
 
 ```yaml
 settings:
   scope: selected
   observe: [atlantis]
+  history-retention: 72h
   lock-api-objects: true
   admin:
     username: admin
