@@ -189,8 +189,8 @@ come from:
 Policies are allow-lists: the Rules page form has the three allow lists and
 a default action, **deny** everything not allowed (enforce) or **allow**
 everything and report what would be denied (`observe`). There are no deny
-entries: to deny a destination, leave it off the allow lists or list smaller
-CIDRs around it. A policy with no allow entries only observes.
+entries: to deny a destination, leave it off the allow lists or, to deny part of a
+range, replace the range with smaller ranges that leave that part out. A policy with no allow entries only observes.
 
 ```yaml
 containers:

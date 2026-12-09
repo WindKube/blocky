@@ -743,7 +743,7 @@ func ruleForm(action string, o configsrc.Object, withName bool) templ.Component 
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 66, "\"></label> <span class=\"policy-form__hint\">IPv4 addresses or ranges; any flow to them passes, whatever the port or SNI.</span></fieldset><fieldset class=\"policy-form__set\"><legend class=\"policy-form__legend\">Deny</legend> <span class=\"policy-form__hint\">Everything not allowed above is denied. To deny a destination, leave it off the allow lists (or use Block in Live traffic); list smaller ranges to carve a hole in a CIDR. A policy with no allow entries only observes.</span></fieldset><div><button type=\"submit\" class=\"btn is-primary\">Save</button></div></form>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 66, "\"></label> <span class=\"policy-form__hint\">IPv4 addresses or ranges; any flow to them passes, whatever the port or SNI.</span></fieldset><fieldset class=\"policy-form__set\"><legend class=\"policy-form__legend\">Deny</legend> <span class=\"policy-form__hint\">Everything not allowed above is denied. To deny a destination, leave it off the allow lists (or use Block in Live traffic); to deny part of a range, replace the range with smaller ranges that leave that part out. A policy with no allow entries only observes.</span></fieldset><div><button type=\"submit\" class=\"btn is-primary\">Save</button></div></form>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
