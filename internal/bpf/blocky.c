@@ -949,16 +949,17 @@ static __always_inline int parse_http_host(struct __sk_buff *skb, __u32 payload_
     __u32 zero = 0;
     struct http_ctx_t *c = bpf_map_lookup_elem(&http_scratch, &zero);
     if (!c) return -1;
-    /* 64-bit, so no zero-extension separates the bound checks from the
-     * value the helper gets, and the barrier keeps clang from dropping the
-     * zero check it can prove but the verifier can't. */
-    __u64 n = avail;
-    if (n > HTTP_SCAN_LEN) n = HTTP_SCAN_LEN;
-    asm volatile("" : "+r"(n));
-    if (n == 0 || n > HTTP_SCAN_LEN) return -1;
-    if (bpf_skb_load_bytes(skb, payload_off, c->buf, n) < 0) return -1;
+    if (avail == 0) return -1;
+    /* The helper length is (n - 1) masked, plus 1: [1, HTTP_SCAN_LEN] by
+     * construction. Bound checks on n itself don't survive spills and older
+     * verifiers (6.6) don't turn n != 0 into a lower bound. The barrier keeps
+     * clang from folding the mask away. */
+    __u64 n1 = (avail > HTTP_SCAN_LEN ? HTTP_SCAN_LEN : avail) - 1;
+    asm volatile("" : "+r"(n1));
+    n1 &= HTTP_SCAN_MASK;
+    if (bpf_skb_load_bytes(skb, payload_off, c->buf, n1 + 1) < 0) return -1;
     __builtin_memset(c->out, 0, NAME_BUF_LEN);
-    c->len = (__u32)n;
+    c->len = (__u32)n1 + 1;
     c->pos = 0;
     c->written = 0;
     c->mark = 0;
