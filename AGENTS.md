@@ -72,7 +72,7 @@
 - Everything is under `/api/v1`; `/v1/*` is rewritten to it with `engine.HandleContext`, so middleware runs twice (skip `/v1/` in it).
 - `docs/openapi.yaml` is generated from the huma operations and checked by `TestOpenAPISpecUpToDate`; regenerate with `task gen:openapi` after changing any operation or response type.
 - huma schema names are global: a response type named like another type in the graph (e.g. `Policy` vs `types.Policy`) panics at registration with `duplicate name`.
-- huma ignores path params declared in an embedded struct; declare `path:"..."` fields directly in the input struct.
+- huma ignores path *and query* params declared in an embedded struct (they vanish from the spec and stay zero); declare every `path:"..."`/`query:"..."` field directly in the input struct.
 - Response lists are always `[]`, never `null` (Terraform providers diff them).
 - Auth is global middleware; public paths are listed in `public()`. Cross-site unsafe requests are rejected for every route (`http.CrossOriginProtection`), which matters because the dashboard cookie also authenticates the API.
 - The bearer token is HMAC(key = random `$BLOCKY_DATA_DIR/api-token.key`, username + password or hash). Never key it with the bcrypt hash alone: the hash would then work as a password. Revoked by a password change or deleting the key file.
@@ -92,6 +92,7 @@
 - Playwright `Fill` sends no key events: filters must trigger on `input`/`change`, not `keyup`.
 - A `<select>` nested in its `<label>` gets the selected option in its accessible name ("Container all"), so `GetByLabel(..., Exact)` misses it: use `for`/`id`.
 - gorilla/websocket: once a read deadline expires the conn is dead, so a "nothing else arrives" read must be the last read.
+- `Options.DataVolume` (from `helpers.DataVolume`) mounts a named Docker volume as `BLOCKY_DATA_DIR`, so a second `StartDaemon` after `Daemon.Stop` (SIGTERM, graceful) starts from the first one's state. Don't bind-mount a `t.TempDir()` there: blocky writes as root and the cleanup can't delete its files.
 - The curl image's busybox `nslookup` rejects `-retry=0`; `-timeout=2 -retry=1` fails in 2s. Docker `--network host`/`none` clients cover the pause/skip paths: no veth there.
 
 ## Dashboard (`internal/web`)
@@ -181,5 +182,7 @@
 - The per-container cap (`BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER`) folds new destinations into a `kind=other` row (`OtherHost`); cross-container queries leave those rows out. `counts` (destinations per container) and the `dests` cache belong to the writer goroutine and are reloaded by `dropEmpty`.
 - Exclusion changes call `Store.Purge` (non-blocking, coalesced): it zeroes the allowed+observed or blocked counts of each destination whose synthetic event is hidden (every recorded IP of a domain must be hidden, like `Graph.Purge`), then drops empty rows.
 - `BLOCKY_HISTORY_RETENTION` has no `envDefault`, for the same reason as `Scope`: `withFileSettings` re-runs `env.Parse`. `Load` defaults it to 168h.
+- API: `/api/v1/containers/{id}/history|destinations` (`{id}` because gin needs the same wildcard name as `/containers/{id}`; it takes a name, ID or ID prefix, and an unknown value is taken as the name of a gone container), `/api/v1/destinations` and `/api/v1/destinations/{host}/stats`. A disabled history answers 503. `rule` is computed at read time from the current policy (`Object.RuleFor`), not stored.
+- A client's DNS query for a name is recorded as that name on port 53/udp next to its 443/tcp row, so key test lookups by host *and* port. `HostStats.IPs` skips port-53 rows: their address is the resolver.
 - A bare column in a SQLite aggregate comes from the `MAX()` row only when the query has exactly one `min()`/`max()`; with two it is arbitrary. `Hosts` (which also takes `MIN(first_seen)`) picks the latest verdict with a correlated subquery.
 - `Observe` must stay allocation-free (it runs under the hub lock): match `Policy.Inbound` with `exposes`, not `fmt.Sprintf`; `BenchmarkObserve` sets a source port so it covers that path.

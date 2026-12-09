@@ -24,6 +24,7 @@ import (
 	dnscache "blocky/internal/dns"
 	"blocky/internal/exclude"
 	"blocky/internal/graph"
+	"blocky/internal/history"
 	"blocky/internal/reconciler"
 	"blocky/internal/tap"
 	"blocky/internal/web"
@@ -53,6 +54,8 @@ type Deps struct {
 	Graph      *graph.Graph
 	Exclusions *configsrc.ExclusionStore
 	Excluded   *exclude.Filter
+	// History is nil when the traffic history is disabled.
+	History *history.Store
 }
 
 // Prefix is the versioned REST API root.
@@ -146,6 +149,7 @@ func Register(engine *gin.Engine, cfg config.Config, a *auth.Auth, d Deps) huma.
 	registerGraph(g, d.Graph, d.FlowCache)
 	registerPolicies(g, d.Store, d.Rec)
 	registerExclusions(g, d.Exclusions, d.Excluded)
+	registerHistory(g, d.History, d.Rec, d.Store)
 	registerStatus(g, cfg, d.Hub, d.DNS, d.Rec, d.Excluded)
 	registerAuth(g, a)
 	return api

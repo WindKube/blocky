@@ -78,7 +78,7 @@ func (h *Handler) WS(c *gin.Context) {
 		var row []components.PolicyCtl
 		var excl []string
 		if withPolicy {
-			for _, t := range flowTargets(ev) {
+			for _, t := range configsrc.FlowTargets(ev) {
 				pc := h.policyCtl(ev.ContainerName, t)
 				row = append(row, pc)
 				ctls.add(pc, ev.ContainerName, t)

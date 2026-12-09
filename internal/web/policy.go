@@ -6,43 +6,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
-	"net/netip"
 	"strconv"
 
 	"blocky/internal/configsrc"
 	"blocky/internal/policy"
-	"blocky/internal/types"
 	"blocky/internal/web/views"
 	"blocky/internal/web/views/components"
 	"github.com/gin-gonic/gin"
 )
-
-// flowTargets lists what a policy could allow or block for ev: the SNI of
-// an HTTPS flow, the destination port and IP of the others. A DNS flow gets
-// both its queried name (for HTTPS to it) and port 53, which a port list
-// gates, but not the resolver's IP. A flow with an SNI gets no IP target: a
-// name rule covers every IP the name resolves to.
-func flowTargets(ev types.FlowEvent) []configsrc.Target {
-	if ev.ContainerName == "" || !configsrc.ValidName(ev.ContainerName) || ev.DstPort == 0 {
-		return nil
-	}
-	port := configsrc.Target{Port: int(ev.DstPort)}
-	named := ev.DstPort == 443 && ev.Protocol == "tcp" || ev.DstPort == 53
-	t, err := configsrc.ParseTarget("domain:" + ev.Name)
-	switch {
-	case named && err == nil && ev.DstPort == 53:
-		return []configsrc.Target{t, port}
-	case named && err == nil:
-		return []configsrc.Target{t}
-	case ev.DstPort == 53:
-		return []configsrc.Target{port}
-	}
-	ip, err := netip.ParseAddr(ev.DstIP)
-	if err == nil && ip.Is4() && !ip.IsUnspecified() && (ev.Protocol == "tcp" || ev.Protocol == "udp") {
-		return []configsrc.Target{port, {IP: ip, Port: port.Port, Proto: ev.Protocol}}
-	}
-	return []configsrc.Target{port}
-}
 
 func ctlKey(container string, t configsrc.Target) string {
 	h := fnv.New64a()

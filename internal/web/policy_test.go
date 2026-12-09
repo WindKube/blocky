@@ -52,11 +52,11 @@ func TestFlowTargets(t *testing.T) {
 		{types.FlowEvent{ContainerID: "abc", Name: "a.test", Protocol: "tcp", DstPort: 443}, nil},
 	} {
 		var got []string
-		for _, tg := range flowTargets(c.ev) {
+		for _, tg := range configsrc.FlowTargets(c.ev) {
 			got = append(got, tg.String())
 		}
 		if !slices.Equal(got, c.want) {
-			t.Errorf("flowTargets(%+v) = %v, want %v", c.ev, got, c.want)
+			t.Errorf("configsrc.FlowTargets(%+v) = %v, want %v", c.ev, got, c.want)
 		}
 	}
 }

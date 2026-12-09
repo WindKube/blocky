@@ -22,6 +22,7 @@ import (
 
 	"blocky/internal/types"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 )
 
@@ -32,6 +33,9 @@ type Options struct {
 	// Config, when set, is written to a host file the daemon watches as its
 	// YAML config file (Daemon.ConfigPath).
 	Config string
+	// DataVolume, when set, is the Docker volume mounted as BLOCKY_DATA_DIR,
+	// so a second daemon can start from the first one's state.
+	DataVolume string
 }
 
 // Daemon is a running blocky container. It shares the host's network and
@@ -43,6 +47,7 @@ type Daemon struct {
 	ConfigPath string
 	user, pass string
 	http       *http.Client
+	c          testcontainers.Container
 }
 
 var (
@@ -106,6 +111,10 @@ func StartDaemon(t *testing.T, o Options) *Daemon {
 		binds = append(binds, dir+":/etc/blocky:ro")
 		env["BLOCKY_CONFIG_FILE"] = "/etc/blocky/blocky.yaml"
 	}
+	if o.DataVolume != "" {
+		binds = append(binds, o.DataVolume+":/var/lib/blocky")
+		env["BLOCKY_DATA_DIR"] = "/var/lib/blocky"
+	}
 
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
@@ -130,7 +139,7 @@ func StartDaemon(t *testing.T, o Options) *Daemon {
 			dumpLogs(t, "blocky", c)
 		}
 	})
-	d.ID = c.GetContainerID()
+	d.ID, d.c = c.GetContainerID(), c
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -146,6 +155,36 @@ func StartDaemon(t *testing.T, o Options) *Daemon {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// Stop stops the daemon gracefully (SIGTERM), as docker stop does.
+func (d *Daemon) Stop(t *testing.T) {
+	t.Helper()
+	timeout := 20 * time.Second
+	if err := d.c.Stop(context.Background(), &timeout); err != nil {
+		t.Fatalf("stop blocky: %v", err)
+	}
+}
+
+// DataVolume returns the name of a new Docker volume for Options.DataVolume,
+// removed when the test ends. Root-owned files in a bind-mounted temp dir
+// could not be cleaned up.
+func DataVolume(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("blocky-e2e-data-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		ctx := context.Background()
+		cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+		if err != nil {
+			t.Logf("docker client: %v", err)
+			return
+		}
+		defer func() { _ = cli.Close() }()
+		if _, err := cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true}); err != nil {
+			t.Logf("remove volume %s: %v", name, err)
+		}
+	})
+	return name
 }
 
 // WriteConfig rewrites the YAML config file in place (same inode, so the
