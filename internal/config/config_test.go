@@ -80,3 +80,32 @@ func TestScopeDefaultsToLabeled(t *testing.T) {
 		t.Fatal("Load accepted an unknown scope")
 	}
 }
+
+func TestScopeSelectedObserveList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blocky.yaml")
+	doc := "settings:\n  scope: selected\n  observe: [atlantis, \" /db \", \"\"]\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Scope != ScopeSelected || strings.Join(cfg.Observe, ",") != "atlantis,db" {
+		t.Errorf("file settings: scope %q, observe %q", cfg.Scope, cfg.Observe)
+	}
+
+	t.Setenv("BLOCKY_OBSERVE", "web,api")
+	if cfg, err = Load(path); err != nil || strings.Join(cfg.Observe, ",") != "web,api" {
+		t.Errorf("env must win over the file: observe %q, err %v", cfg.Observe, err)
+	}
+
+	t.Setenv("BLOCKY_SCOPE", "all")
+	if _, err := Load(path); err == nil {
+		t.Error("Load accepted an observe list outside scope selected")
+	}
+	t.Setenv("BLOCKY_OBSERVE", "")
+	if cfg, err = Load(""); err != nil || len(cfg.Observe) != 0 {
+		t.Errorf("empty BLOCKY_OBSERVE: observe %q, err %v", cfg.Observe, err)
+	}
+}

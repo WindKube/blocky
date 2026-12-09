@@ -862,16 +862,25 @@ components:
         max_rules_per_container:
           format: int64
           type: integer
+        observe:
+          description: Container names scope selected observes, besides those labelled blocky.observe=true
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         scope:
-          description: "Containers blocky watches: labeled (only those with a policy) or all (the rest observe-only)"
+          description: "Containers blocky watches: labeled (only those with a policy), all (the rest observe-only) or selected (those with a policy, plus the selected ones observe-only)"
           enum:
             - labeled
             - all
+            - selected
           type: string
       required:
         - auth_enabled
         - lock_api_objects
         - scope
+        - observe
         - max_rules_per_container
         - flow_cache_size
       type: object

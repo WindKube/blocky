@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"blocky/internal/policy"
@@ -48,8 +49,12 @@ type Config struct {
 	// read-only in the dashboard.
 	LockAPIObjects bool `env:"BLOCKY_LOCK_API_OBJECTS"`
 	// Scope picks the containers blocky watches: ScopeLabeled only those with
-	// a policy, ScopeAll every container (observe-only until it has one).
+	// a policy, ScopeAll every container (observe-only until it has one),
+	// ScopeSelected those with a policy plus the selected ones observe-only.
 	Scope string `env:"BLOCKY_SCOPE"`
+	// Observe names the containers ScopeSelected observes, besides those
+	// labelled blocky.observe=true.
+	Observe []string `env:"BLOCKY_OBSERVE"`
 	// With AdminUsername set, the API and the dashboard require credentials:
 	// AdminPassword or a bcrypt AdminPasswordHash.
 	AdminUsername     string `env:"BLOCKY_ADMIN_USERNAME"`
@@ -59,14 +64,16 @@ type Config struct {
 
 // Scope values.
 const (
-	ScopeLabeled = "labeled"
-	ScopeAll     = "all"
+	ScopeLabeled  = "labeled"
+	ScopeAll      = "all"
+	ScopeSelected = "selected"
 )
 
 type fileSettings struct {
 	Settings struct {
 		LockAPIObjects bool   `yaml:"lock-api-objects"`
-		Scope          string `yaml:"scope"`
+		Scope          string   `yaml:"scope"`
+		Observe        []string `yaml:"observe"`
 		Admin          struct {
 			Username     string `yaml:"username"`
 			Password     string `yaml:"password"`
@@ -96,8 +103,18 @@ func Load(configFile string) (Config, error) {
 	if cfg.Scope == "" {
 		cfg.Scope = ScopeLabeled
 	}
-	if cfg.Scope != ScopeLabeled && cfg.Scope != ScopeAll {
-		return Config{}, fmt.Errorf("BLOCKY_SCOPE=%q must be labeled|all", cfg.Scope)
+	if cfg.Scope != ScopeLabeled && cfg.Scope != ScopeAll && cfg.Scope != ScopeSelected {
+		return Config{}, fmt.Errorf("BLOCKY_SCOPE=%q must be labeled|all|selected", cfg.Scope)
+	}
+	observe := []string{}
+	for _, name := range cfg.Observe {
+		if name = strings.TrimPrefix(strings.TrimSpace(name), "/"); name != "" {
+			observe = append(observe, name)
+		}
+	}
+	cfg.Observe = observe
+	if len(cfg.Observe) > 0 && cfg.Scope != ScopeSelected {
+		return Config{}, fmt.Errorf("BLOCKY_OBSERVE is set but BLOCKY_SCOPE=%s, not selected", cfg.Scope)
 	}
 	if cfg.MaxRulesPerContainer < 1 || cfg.MaxRulesPerContainer > policy.MaxRulesPerKind {
 		return Config{}, fmt.Errorf("BLOCKY_MAX_RULES_PER_CONTAINER=%d outside [1,%d]",
@@ -138,7 +155,7 @@ func withFileSettings(cfg Config) (Config, error) {
 		return Config{}, fmt.Errorf("parse %s: %w", cfg.ConfigFile, err)
 	}
 	s := doc.Settings
-	cfg.LockAPIObjects, cfg.Scope = s.LockAPIObjects, s.Scope
+	cfg.LockAPIObjects, cfg.Scope, cfg.Observe = s.LockAPIObjects, s.Scope, s.Observe
 	cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordHash = s.Admin.Username, s.Admin.Password, s.Admin.PasswordHash
 	path := cfg.ConfigFile
 	if _, ok := os.LookupEnv("BLOCKY_ADMIN_PASSWORD"); ok {

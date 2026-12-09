@@ -55,8 +55,8 @@ Typical use cases:
 
 Blocky watches the Docker event stream. For each container labelled
 `blocky.enabled=true`, or named by a policy in the YAML file or dashboard
-(and, with `BLOCKY_SCOPE=all`, every other container, see
-[Scope](#scope)):
+(and, with `BLOCKY_SCOPE=all` or `selected`, other containers observe-only,
+see [Scope](#scope)):
 
 1. The reconciler resolves the host-side end of each of the container's veth
    pairs (one per network, also after `docker network connect`).
@@ -117,7 +117,8 @@ capability list if you want to drop `privileged`.
 
 `blocky.enabled=true` is the opt-in marker. Without it (and without a policy
 from another source), the container is ignored entirely — no BPF attach, no
-dashboard entry, no events — unless `BLOCKY_SCOPE=all`. The rule labels
+dashboard entry, no events — unless `BLOCKY_SCOPE` is `all` or `selected`.
+The rule labels
 compose independently on top of `enabled`.
 
 | Label                            | Description                                                                                                                  |
@@ -126,7 +127,8 @@ compose independently on top of `enabled`.
 | `blocky.allowed-https-domains`   | TLS-SNI allow-list for tcp/443. Comma-separated exact names. Max 16 entries, each ≤ 31 bytes. No `*.` wildcards (see below). |
 | `blocky.allowed-ports`           | L4 destination-port allow-list. Comma-separated. Max 16 ports. **53 and 443 must be listed explicitly if needed.**            |
 | `blocky.allowed-cidrs`           | Destination allow-list: comma-separated IPv4 addresses (a /32) or CIDR ranges. Any flow to them passes, whatever the port or SNI. Max 64. |
-| `blocky.ignore`                  | With `BLOCKY_SCOPE=all`, don't observe this container. Never exempts it from a policy.                                       |
+| `blocky.ignore`                  | With `BLOCKY_SCOPE=all` or `selected`, don't observe this container. Never exempts it from a policy.                         |
+| `blocky.observe`                 | With `BLOCKY_SCOPE=selected`, observe this container (never blocked or paused). Not a policy: it doesn't enroll it.          |
 
 ### Policy modes
 
@@ -330,8 +332,34 @@ characters, so a domain exclusion can't match a longer one.
   `blocky.ignore=true` are skipped. An observed container blocky can't attach
   to (host network, macvlan, `container:` netns, ...) is never paused: it is
   listed as not observable (`unobservable:<reason>`).
+- `selected`: like `all`, but only for the containers you pick; every other
+  container without a policy is left alone, as in `labeled`. A container is
+  selected by the label `blocky.observe=true`, or by name in
+  `BLOCKY_OBSERVE` (comma-separated) or `settings.observe` in the YAML file,
+  which needs no change to the watched container. A name in the list wins
+  over `blocky.ignore=true`; the label doesn't. Selected containers get the
+  observe-only treatment of `all`: never blocked, quarantined or paused, and
+  `unobservable:<reason>` when blocky can't attach (retried on the next
+  Docker event or config change).
 
-Scope `all` costs one TC program per container veth, each packet one hash
+Selection never enrolls a container. A selected container that also has a
+policy (a `blocky.enabled` label, a YAML entry, an API or dashboard policy,
+including an empty observe-only one) is managed like any other policy
+container: enforced and fail-closed, so it is paused when blocky can't
+attach and quarantined when the policy is invalid. Delete the policy and it
+goes back to observed. To watch a container without any risk of pausing it,
+select it and give it no policy.
+
+```yaml
+settings:
+  scope: selected
+  observe: [atlantis]
+```
+
+`BLOCKY_OBSERVE` (or `observe:`) with a scope other than `selected` is a
+startup error.
+
+Scope `all` (and `selected`, for the selected containers) costs one TC program per container veth, each packet one hash
 lookup more, and observed traffic shares blocky's limits with enforced
 traffic: at most 4096 attached interfaces (`policy_meta`; once observed
 containers fill it, a container given a policy is paused), one
@@ -501,7 +529,8 @@ Daemon settings are environment variables. Policies are covered in
 | `BLOCKY_GRAPH_RETENTION`         | `24h`                         | Connection map edges idle this long are dropped. |
 | `BLOCKY_CONFIG_FILE`             | unset                         | YAML policy file; `--config` overrides it.   |
 | `BLOCKY_DATA_DIR`                | `/var/lib/blocky`             | Dashboard/API policies and the API token key. |
-| `BLOCKY_SCOPE`                   | `labeled`                     | `labeled` or `all`, see [Scope](#scope).     |
+| `BLOCKY_SCOPE`                   | `labeled`                     | `labeled`, `all` or `selected`, see [Scope](#scope). |
+| `BLOCKY_OBSERVE`                 | unset                         | Container names `selected` observes, comma-separated. |
 | `BLOCKY_LOCK_API_OBJECTS`        | `false`                       | Make API policies read-only in the dashboard. |
 | `BLOCKY_ADMIN_USERNAME`          | unset                         | Admin user; enables authentication.          |
 | `BLOCKY_ADMIN_PASSWORD`          | unset                         | Admin password (or use the hash below).      |
@@ -513,12 +542,13 @@ and is cut with reason `tls-parse-failed`, so size it above the number of
 concurrent flows on the host. A new TCP connection (SYN) is always judged
 again, even if its 5-tuple has a cached verdict.
 
-The last five can also be set in the YAML config file; the environment wins.
+The last six can also be set in the YAML config file; the environment wins.
 They are read at startup only:
 
 ```yaml
 settings:
-  scope: all
+  scope: selected
+  observe: [atlantis]
   lock-api-objects: true
   admin:
     username: admin

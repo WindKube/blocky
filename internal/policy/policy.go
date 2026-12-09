@@ -39,6 +39,11 @@ const LabelKeyEnabled = "blocky.enabled"
 // It never exempts a container from a policy.
 const LabelKeyIgnore = "blocky.ignore"
 
+// LabelKeyObserve selects a container without a policy for observe-only
+// watching in BLOCKY_SCOPE=selected. It never enrolls it: an attach failure
+// leaves it unobserved, never paused.
+const LabelKeyObserve = "blocky.observe"
+
 // LabelKeyDomains is the docker label carrying the HTTPS SNI allow-list.
 const LabelKeyDomains = "blocky.allowed-https-domains"
 
