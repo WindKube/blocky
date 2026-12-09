@@ -88,7 +88,7 @@ func (h *Handler) policyCtl(container string, t configsrc.Target) components.Pol
 
 func (h *Handler) action(cur configsrc.Object, found bool, t configsrc.Target, allow bool, label string) components.CtlAction {
 	next, err := edit(cur, t, allow)
-	if err == nil && t.Domain != "" && allow {
+	if err == nil && t.Domain != "" {
 		_, err = policy.ParseDomains(t.Domain, 1)
 	}
 	switch {

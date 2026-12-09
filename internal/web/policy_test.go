@@ -86,6 +86,13 @@ func TestPolicyCtl(t *testing.T) {
 		t.Errorf("dns on a port list without 53: %+v", c)
 	}
 
+	for _, name := range []string{"web", "no-policy"} {
+		c = h.policyCtl(name, dom(types.TruncatedName+"ery.long.name.example.com"))
+		if c.Allow.On || c.Block.On || !strings.Contains(c.Allow.Title, "invalid") || c.Block.Title != c.Allow.Title {
+			t.Errorf("truncated name on %s: %+v", name, c)
+		}
+	}
+
 	addr := configsrc.Target{IP: netip.MustParseAddr("10.0.0.9"), Port: 5432, Proto: "tcp"}
 	c = h.policyCtl("web", addr)
 	if c.State != "blocked" || !c.Allow.On || c.Block.On || c.Label != "10.0.0.9" || c.Target != "ip:10.0.0.9:5432/tcp" {
