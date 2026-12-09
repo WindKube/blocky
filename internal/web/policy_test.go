@@ -90,10 +90,17 @@ func TestPolicyCtl(t *testing.T) {
 	}
 
 	for _, name := range []string{"web", "no-policy"} {
-		c = h.policyCtl(name, dom(types.TruncatedName+"ery.long.name.example.com"))
-		if c.Allow.On || c.Block.On || !strings.Contains(c.Allow.Title, "invalid") || c.Block.Title != c.Allow.Title {
-			t.Errorf("truncated name on %s: %+v", name, c)
+		for _, tg := range []configsrc.Target{dom(types.TruncatedName + "ery.long.name.example.com"),
+			{Domain: types.TruncatedName + "ery.long.name.example.com", Port: 80}} {
+			c = h.policyCtl(name, tg)
+			if c.Allow.On || c.Block.On || !strings.Contains(c.Allow.Title, "invalid") || c.Block.Title != c.Allow.Title {
+				t.Errorf("truncated name %v on %s: %+v", tg, name, c)
+			}
 		}
+	}
+	c = h.policyCtl("web", configsrc.Target{Domain: "b.test", Port: 80})
+	if c.State != "blocked" || !c.Allow.On || c.Block.On || c.Target != "domain:b.test:80" || !strings.Contains(c.Allow.Confirm, "HTTP (tcp/80)") {
+		t.Errorf("unlisted http host: %+v", c)
 	}
 
 	addr := configsrc.Target{IP: netip.MustParseAddr("10.0.0.9"), Port: 5432, Proto: "tcp"}
