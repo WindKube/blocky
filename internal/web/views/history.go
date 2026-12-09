@@ -60,3 +60,8 @@ func ago(t time.Time) string {
 	}
 	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 }
+
+func seenTitle(first, last time.Time) string {
+	const layout = "2006-01-02 15:04:05 MST"
+	return "first seen " + first.Format(layout) + ", last seen " + last.Format(layout)
+}

@@ -25,12 +25,13 @@
       series("blocked", cssVar("--block", "#f87171")),
       series("observed", cssVar("--info", "#67e8f9")),
     ];
-    const axes = [axis, Object.assign({ label: "flows" }, axis)];
+    const axes = [axis, Object.assign({}, axis, { label: "flows", incrs: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 1e4, 2e4, 5e4, 1e5, 1e6] })];
     const scales = { x: { time: true }, y: { range: (u, min, max) => [0, Math.max(1, max)] } };
     if (containers) {
       s.push({ label: "containers", stroke: cssVar("--warn", "#fbbf24"), width: 1.5, dash: [4, 3], scale: "c",
         paths: uPlot.paths.stepped({ align: 1 }), points: { show: false } });
-      axes.push(Object.assign({ label: "containers", scale: "c", side: 1, grid: { show: false } }, axis));
+      axes.push(Object.assign({}, axis, { label: "containers", scale: "c", side: 1, grid: { show: false },
+        incrs: [1, 2, 5, 10, 20, 50, 100, 200, 500], values: (u, splits) => splits.map((v) => String(v)) }));
       scales.c = { range: (u, min, max) => [0, Math.max(1, max)] };
     }
     if (chart) chart.destroy();

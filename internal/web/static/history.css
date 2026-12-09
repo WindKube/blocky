@@ -10,11 +10,16 @@
 .hist__filters { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .hist__filters .btn { padding: 4px 8px; font-family: var(--mono); font-size: 11.5px; }
 .hist__search { min-width: 200px; }
-.hist__table td { vertical-align: middle; }
+.hist__table td { vertical-align: middle; white-space: nowrap; }
+.hist__dest { display: flex; flex-direction: column; min-width: 0; }
+.hist__rule { font-size: 11.5px; color: var(--text-2); }
 .hist__table a.domain__name { text-decoration: none; }
 .hist__table a.domain__name:hover { text-decoration: underline; }
 .hist__ips { font-size: 11px; }
 .hist__time { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+td.hist__time span { display: block; }
+.hist__last { color: var(--text-2); }
+.hist__table .pctl__label { max-width: 110px; }
 .hist__dir { font-family: var(--mono); font-size: 10.5px; }
 .hist__split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
 .hist__list { margin: 0; padding: 8px 16px 12px; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
