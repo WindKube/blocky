@@ -34,6 +34,13 @@ func (d DestinationsData) allHref() templ.SafeURL {
 	return templ.SafeURL("/destinations?" + h.Query(h.Range))
 }
 
+func containersLabel(d DestinationsData) string {
+	if d.History.Direction == history.Ingress {
+		return "Containers " + d.Host + " connected to"
+	}
+	return "Containers reaching " + d.Host
+}
+
 // containerHref links to a container's page with the same range.
 func (d DestinationsData) containerHref(name string) templ.SafeURL {
 	return templ.SafeURL("/containers/" + url.PathEscape(name) + "?" + url.Values{"range": {d.History.Range}}.Encode())
@@ -74,7 +81,7 @@ templ hostTable(d DestinationsData) {
 	<table class="table hist__table" aria-label="Destinations">
 		<thead>
 			<tr>
-				<th>Destination / peer</th>
+				<th>{ peerHeader(d.History.Direction) }</th>
 				<th>Port</th>
 				<th>Direction</th>
 				<th>Verdict</th>
@@ -126,7 +133,11 @@ templ hostStats(d DestinationsData) {
 		</div>
 	</div>
 	@HistoryTotals(d.Stats.Totals)
-	@historyChart(d.History, "Traffic to "+d.Host)
+	if d.History.Direction == history.Ingress {
+		@historyChart(d.History, "Traffic from peer "+d.Host)
+	} else {
+		@historyChart(d.History, "Traffic to "+d.Host)
+	}
 	<div class="hist__split">
 		<div class="card" aria-labelledby="ports-title">
 			<div class="card__head"><div class="card__title"><span id="ports-title">Ports and protocols</span></div></div>
@@ -161,10 +172,14 @@ templ hostStats(d DestinationsData) {
 	<div class="card">
 		<div class="card__head">
 			<div class="card__title"><span>Containers</span></div>
-			<span class="card__sub">reaching { d.Host }</span>
+			if d.History.Direction == history.Ingress {
+				<span class="card__sub">{ d.Host } connected to</span>
+			} else {
+				<span class="card__sub">reaching { d.Host }</span>
+			}
 		</div>
 		<div style="overflow-x:auto;">
-			<table class="table hist__table" aria-label={ "Containers reaching " + d.Host }>
+			<table class="table hist__table" aria-label={ containersLabel(d) }>
 				<thead>
 					<tr>
 						<th>Container</th>

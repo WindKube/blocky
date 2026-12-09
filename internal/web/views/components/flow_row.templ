@@ -23,9 +23,11 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []stri
 			data-ts={ strconv.FormatInt(ev.Timestamp.UnixMilli(), 10) }
 			data-container={ FlowContainerLabel(ev) }
 			data-verdict={ string(ev.Verdict) }
+			data-direction={ string(flowDirection(ev)) }
 		>
 			<td class="ts">{ ev.Timestamp.Format("15:04:05.000") }</td>
 			<td>@verdictBadge(ev.Verdict)</td>
+			<td>@DirectionBadge(ev.Ingress())</td>
 			<td>
 				<div class="cont">
 					<div class="cont__icon is-sm">{ FirstUpper(FlowContainerLabel(ev)) }</div>
@@ -35,6 +37,9 @@ templ FlowRow(ev types.FlowEvent, withPolicy bool, ctls []PolicyCtl, excl []stri
 			<td>
 				<div class="domain">
 					<span class="domain__favicon">{ FirstUpper(flowName(ev)) }</span>
+					if ev.Ingress() {
+						<span class="faint" style="font-size:11px;">peer</span>
+					}
 					<span class="domain__name">{ flowName(ev) }</span>
 					<span class="mono faint" style="font-size:11px;">:{ strconv.Itoa(int(ev.DstPort)) }</span>
 					if withPolicy && ev.Name != "" {
@@ -70,6 +75,13 @@ func FlowContainerLabel(ev types.FlowEvent) string {
 		return ev.ContainerID
 	}
 	return fmt.Sprintf("if%d", ev.Ifindex)
+}
+
+func flowDirection(ev types.FlowEvent) types.Direction {
+	if ev.Ingress() {
+		return types.DirIngress
+	}
+	return types.DirEgress
 }
 
 // flowName picks the SNI / QNAME if present; falls back to the destination IP

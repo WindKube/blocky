@@ -1,0 +1,11 @@
+package components
+
+// DirectionBadge labels a flow egress (the container opened it) or ingress
+// (a peer opened it).
+templ DirectionBadge(ingress bool) {
+	if ingress {
+		<span class="badge is-muted dir-badge" title="Connection into the container">↓ ingress</span>
+	} else {
+		<span class="badge is-muted dir-badge" title="Connection from the container">↑ egress</span>
+	}
+}

@@ -83,13 +83,14 @@ func (h *Handler) ContainerPage(c *gin.Context) {
 func (h *Handler) ContainerDestinations(c *gin.Context) {
 	name := c.Param("name")
 	var rows []views.DestRow
+	v := historyOf(c)
 	if h.hist != nil {
 		var err error
-		if rows, err = h.destRows(c.Request.Context(), name, historyOf(c)); err != nil {
+		if rows, err = h.destRows(c.Request.Context(), name, v); err != nil {
 			h.log.Error().Err(err).Str("container", name).Msg("traffic history read failed")
 		}
 	}
-	render(c, views.DestTable(name, rows))
+	render(c, views.DestTable(v.Direction, rows))
 }
 
 func (h *Handler) destRows(ctx context.Context, name string, v views.History) ([]views.DestRow, error) {

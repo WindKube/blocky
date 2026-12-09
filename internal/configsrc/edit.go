@@ -209,9 +209,10 @@ func (o Object) RuleFor(ev types.FlowEvent) string {
 // an HTTPS flow, the destination port and IP of the others. A DNS flow gets
 // both its queried name (for HTTPS to it) and port 53, which a port list
 // gates, but not the resolver's IP. A flow with an SNI gets no IP target: a
-// name rule covers every IP the name resolves to.
+// name rule covers every IP the name resolves to. Ingress gets none: it is
+// never enforced.
 func FlowTargets(ev types.FlowEvent) []Target {
-	if ev.ContainerName == "" || !ValidName(ev.ContainerName) || ev.DstPort == 0 {
+	if ev.ContainerName == "" || !ValidName(ev.ContainerName) || ev.DstPort == 0 || ev.Ingress() {
 		return nil
 	}
 	port := Target{Port: int(ev.DstPort)}

@@ -18,7 +18,8 @@ import (
 // than this, so replaying the rest of the flow cache is wasted bandwidth.
 const maxReplayRows = 500
 
-// resetMessage tells app.js to clear the table and the chart before a replay.
+// resetMessage tells app.js to clear the table and the chart before a replay
+// (after an exclusion or filter change).
 const resetMessage = "<!--blocky:reset-->"
 
 // maxTrackedCtls bounds the policy controls a connection keeps up to date.
@@ -156,7 +157,12 @@ func (h *Handler) WS(c *gin.Context) {
 				return
 			}
 		case filter = <-filters:
-			if err := restart(); err != nil {
+			// The page clears its table when it sends a filter, but a replay
+			// for an earlier filter may still be on its way: clear again in
+			// stream order.
+			buf.Reset()
+			buf.WriteString(resetMessage)
+			if err := write(); err != nil || restart() != nil {
 				return
 			}
 		case ev, ok := <-sub.Channel():

@@ -36,6 +36,18 @@ const (
 	ReasonSNIDenied        Reason = "sni-denied"
 	ReasonPortDenied       Reason = "port-denied"
 	ReasonCIDRDenied       Reason = "cidr-denied"
+	// ReasonIngress marks a new flow into the container. Ingress is
+	// observe-only: always VerdictAllow, never enforced.
+	ReasonIngress Reason = "ingress"
+)
+
+// Direction says which end opened a flow.
+type Direction string
+
+// Direction values. An empty Direction is egress.
+const (
+	DirEgress  Direction = "egress"
+	DirIngress Direction = "ingress"
 )
 
 // Policy is the compiled allowlist for one container.
@@ -130,4 +142,11 @@ type FlowEvent struct {
 	Name          string    `json:"name,omitempty"`
 	Verdict       Verdict   `json:"verdict"`
 	Reason        Reason    `json:"reason"`
+	// Direction is ingress for a flow a peer opened to the container. Such
+	// an event is written from the container's side: DstIP is the peer,
+	// DstPort the container's port, SrcPort the peer's port.
+	Direction Direction `json:"direction,omitempty"`
 }
+
+// Ingress reports whether a peer opened the flow.
+func (e *FlowEvent) Ingress() bool { return e.Direction == DirIngress }

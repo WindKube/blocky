@@ -50,6 +50,7 @@ func TestFlowTargets(t *testing.T) {
 		{types.FlowEvent{ContainerName: "web", Protocol: "udp", DstPort: 53, DstIP: "10.0.0.1"}, []string{"port:53"}},
 		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 8080, DstIP: "0.0.0.0"}, []string{"port:8080"}},
 		{types.FlowEvent{ContainerID: "abc", Name: "a.test", Protocol: "tcp", DstPort: 443}, nil},
+		{types.FlowEvent{ContainerName: "web", Protocol: "tcp", DstPort: 8080, DstIP: "10.0.0.1", Direction: types.DirIngress}, nil},
 	} {
 		var got []string
 		for _, tg := range configsrc.FlowTargets(c.ev) {

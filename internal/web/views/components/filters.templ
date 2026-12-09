@@ -27,6 +27,10 @@ templ Filters() {
 				{Value: "allow", Label: "allow"},
 				{Value: "drop", Label: "drop"},
 			})
+			@filterCheckboxGroup("direction", "Direction", []filterOption{
+				{Value: "egress", Label: "egress"},
+				{Value: "ingress", Label: "ingress"},
+			})
 			@filterCheckboxGroup("protocol", "Protocol", []filterOption{
 				{Value: "tcp", Label: "tcp"},
 				{Value: "udp", Label: "udp"},
@@ -46,6 +50,7 @@ templ Filters() {
 				{Value: "sni-denied", Label: "sni-denied"},
 				{Value: "port-denied", Label: "port-denied"},
 				{Value: "cidr-denied", Label: "cidr-denied"},
+				{Value: "ingress", Label: "ingress"},
 			})
 		</form>
 	</div>

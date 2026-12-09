@@ -31,7 +31,7 @@ func FlowTable(withPolicy bool) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div style=\"overflow:auto; max-height:460px;\" tabindex=\"0\" role=\"region\" aria-label=\"Recent flows\"><table class=\"table\"><thead><tr><th style=\"width:12%\">Time</th><th style=\"width:9%\">Action</th><th style=\"width:18%\">Container</th><th>SNI / Host</th><th style=\"width:7%\">Proto</th><th class=\"num\" style=\"width:10%\">Bytes</th><th class=\"num\" style=\"width:8%\">RTT</th>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div style=\"overflow:auto; max-height:460px;\" tabindex=\"0\" role=\"region\" aria-label=\"Recent flows\"><table class=\"table\"><thead><tr><th style=\"width:12%\">Time</th><th style=\"width:9%\">Action</th><th style=\"width:9%\">Direction</th><th style=\"width:16%\">Container</th><th>SNI / Host / Peer</th><th style=\"width:7%\">Proto</th><th class=\"num\" style=\"width:10%\">Bytes</th><th class=\"num\" style=\"width:8%\">RTT</th>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

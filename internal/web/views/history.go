@@ -2,11 +2,13 @@ package views
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"blocky/internal/history"
+	"github.com/a-h/templ"
 )
 
 func formatCount(n int64) string {
@@ -37,6 +39,26 @@ func portOf(port uint16, proto string, reply bool) string {
 		return fmt.Sprintf("%d/%s reply", port, proto)
 	}
 	return fmt.Sprintf("%d/%s", port, proto)
+}
+
+// peerHeader names the first column of a table of destinations and peers.
+func peerHeader(dir string) string {
+	switch dir {
+	case history.Egress:
+		return "Destination"
+	case history.Ingress:
+		return "Peer"
+	}
+	return "Destination / peer"
+}
+
+// hostLink opens a destination's (or, for ingress, a peer's) statistics.
+func hostLink(host, dir string) templ.SafeURL {
+	q := url.Values{"host": {host}}
+	if dir != "" {
+		q.Set("direction", dir)
+	}
+	return templ.SafeURL("/destinations?" + q.Encode())
 }
 
 func joinIPs(ips []string) string { return strings.Join(ips, ", ") }

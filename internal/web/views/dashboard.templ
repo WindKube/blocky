@@ -33,7 +33,7 @@ templ Dashboard(d DashboardData) {
 			style="display:flex; flex-direction:column; gap:18px;"
 		>
 			<!-- Hidden polling trigger; /overview returns only OOB swap fragments. -->
-			<span id="overview-poll" hx-get={ "/overview?range=" + d.Meta.Range } hx-trigger="every 10s [!document.hidden]" hx-swap="none"></span>
+			<span id="overview-poll" hx-get={ "/overview?range=" + d.Meta.Range } hx-include="#top-dest-direction" hx-trigger="every 10s [!document.hidden]" hx-swap="none"></span>
 
 			<div id="kpis-frag">
 				@components.KpiRow(d.Agg.Totals)
@@ -119,6 +119,21 @@ templ Dashboard(d DashboardData) {
 							<span>Top destinations</span>
 						</div>
 						<span class="card__sub">last hour</span>
+						<div class="spacer" style="flex:1"></div>
+						<label class="card__sub" for="top-dest-direction">Direction</label>
+						<select
+							id="top-dest-direction"
+							name="direction"
+							class="btn"
+							style="padding:4px 8px; font-family:var(--mono); font-size:11px;"
+							hx-get={ "/overview?range=" + d.Meta.Range }
+							hx-trigger="change"
+							hx-swap="none"
+						>
+							<option value="">all</option>
+							<option value="egress">egress</option>
+							<option value="ingress">ingress (peers)</option>
+						</select>
 					</div>
 					<div id="top-dest-frag">
 						@components.TopDestinations(d.Agg.TopDest)

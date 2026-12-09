@@ -20,7 +20,6 @@
 td.hist__time span { display: block; }
 .hist__last { color: var(--text-2); }
 .hist__table .pctl__label { max-width: 110px; }
-.hist__dir { font-family: var(--mono); font-size: 10.5px; }
 .hist__split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
 .hist__list { margin: 0; padding: 8px 16px 12px; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 .hist__list li { display: flex; gap: 8px; align-items: center; }

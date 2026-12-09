@@ -687,6 +687,8 @@ components:
           type: string
         container_name:
           type: string
+        direction:
+          type: string
         dst_ip:
           type: string
         dst_port:

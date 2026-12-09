@@ -321,3 +321,37 @@ func TestExposes(t *testing.T) {
 		}
 	}
 }
+
+func TestIngressKeyedByPeerAndLocalPort(t *testing.T) {
+	reg := fakeReg{"srv-id": {ID: "srv-id", Name: "srv", Policy: types.Policy{Inbound: []string{"8080/tcp"}}}}
+	s := newStore(t, Options{}, reg)
+	ctx := context.Background()
+	for sport := uint16(40000); sport < 40005; sport++ {
+		s.Observe(types.FlowEvent{Timestamp: t0, ContainerID: "srv-id", ContainerName: "srv", SrcPort: sport,
+			DstIP: "10.0.0.3", DstPort: 8080, Protocol: "tcp", Verdict: types.VerdictAllow,
+			Reason: types.ReasonIngress, Direction: types.DirIngress})
+	}
+	s.Observe(flow("srv", "api.test", "1.2.3.4", 443, types.VerdictAllow, t0))
+	mustFlush(t, s)
+
+	in, err := s.Destinations(ctx, "srv", Range1h, Filter{Direction: Ingress, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in) != 1 || in[0].Host != "10.0.0.3" || in[0].Kind != KindIP || in[0].Port != 8080 || in[0].Reply ||
+		in[0].Count != 5 || in[0].Verdict != Observed {
+		t.Fatalf("ingress = %+v", in)
+	}
+	if out, _ := s.Destinations(ctx, "srv", Range1h, Filter{Direction: Egress, Limit: 10}); len(out) != 1 || out[0].Host != "api.test" {
+		t.Errorf("egress = %+v", out)
+	}
+	if h, _ := s.Hosts(ctx, Range1h, Filter{Direction: Ingress, Limit: 10}); len(h) != 1 || h[0].Direction != Ingress {
+		t.Errorf("hosts = %+v", h)
+	}
+	if st, _ := s.HostStats(ctx, "10.0.0.3", Ingress, Range1h); st.Totals != (Counts{Observed: 5}) || len(st.Containers) != 1 {
+		t.Errorf("stats = %+v", st)
+	}
+	if ser, _ := s.Series(ctx, "srv", Egress, Range1h); ser.Totals != (Counts{Allowed: 1}) {
+		t.Errorf("egress series = %+v", ser.Totals)
+	}
+}
