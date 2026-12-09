@@ -181,4 +181,5 @@
 - The per-container cap (`BLOCKY_HISTORY_MAX_DEST_PER_CONTAINER`) folds new destinations into a `kind=other` row (`OtherHost`); cross-container queries leave those rows out. `counts` (destinations per container) and the `dests` cache belong to the writer goroutine and are reloaded by `dropEmpty`.
 - Exclusion changes call `Store.Purge` (non-blocking, coalesced): it zeroes the allowed+observed or blocked counts of each destination whose synthetic event is hidden (every recorded IP of a domain must be hidden, like `Graph.Purge`), then drops empty rows.
 - `BLOCKY_HISTORY_RETENTION` has no `envDefault`, for the same reason as `Scope`: `withFileSettings` re-runs `env.Parse`. `Load` defaults it to 168h.
-- In SQL aggregates, SQLite takes bare columns from the row holding `MAX(...)`: `Hosts` relies on it for the verdict of the most recent flow.
+- A bare column in a SQLite aggregate comes from the `MAX()` row only when the query has exactly one `min()`/`max()`; with two it is arbitrary. `Hosts` (which also takes `MIN(first_seen)`) picks the latest verdict with a correlated subquery.
+- `Observe` must stay allocation-free (it runs under the hub lock): match `Policy.Inbound` with `exposes`, not `fmt.Sprintf`; `BenchmarkObserve` sets a source port so it covers that path.

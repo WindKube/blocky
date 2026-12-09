@@ -279,9 +279,45 @@ func BenchmarkObserve(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
+	s.reg = fakeReg{"web-id": {ID: "web-id", Name: "web", Policy: types.Policy{Inbound: []string{"8080/tcp", "53/udp"}}}}
 	ev := flow("web", "example.com", "1.2.3.4", 443, types.VerdictAllow, t0)
+	ev.SrcPort = 40000
 	b.ReportAllocs()
 	for b.Loop() {
 		s.Observe(ev)
+	}
+}
+
+func TestHostsVerdictOfLatestFlow(t *testing.T) {
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		s := newStore(t, Options{}, nil)
+		for _, c := range order {
+			if c == "a" {
+				s.Observe(flow("a", "x.test", "1.2.3.4", 443, types.VerdictAllow, t0.Add(-50*time.Minute)))
+			} else {
+				s.Observe(flow("b", "x.test", "1.2.3.4", 443, types.VerdictDrop, t0.Add(-10*time.Minute)))
+			}
+		}
+		mustFlush(t, s)
+		h, err := s.Hosts(context.Background(), Range1h, Filter{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(h) != 1 || h[0].Verdict != Blocked || !h[0].FirstSeen.Equal(t0.Add(-50*time.Minute)) {
+			t.Errorf("order %v: hosts = %+v", order, h)
+		}
+	}
+}
+
+func TestExposes(t *testing.T) {
+	in := []string{"8080/tcp", "53/udp", "bad", "x/tcp"}
+	for _, c := range []struct {
+		port  uint16
+		proto string
+		want  bool
+	}{{8080, "tcp", true}, {53, "udp", true}, {53, "tcp", false}, {808, "tcp", false}, {80800 % 65536, "tcp", false}} {
+		if got := exposes(in, c.port, c.proto); got != c.want {
+			t.Errorf("exposes(%d/%s) = %v", c.port, c.proto, got)
+		}
 	}
 }

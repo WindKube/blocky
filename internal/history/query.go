@@ -251,9 +251,13 @@ func (s *Store) Hosts(ctx context.Context, r Range, f Filter) ([]Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	// SQLite takes the bare d.verdict from the row that holds MAX(d.last_seen).
+	// The verdict comes from a subquery: SQLite's bare column in an
+	// aggregate follows MAX() only when it is the query's sole min/max.
 	rows, err := s.db.QueryContext(ctx, `SELECT d.direction, d.host, d.kind, d.port, d.proto, d.reply,
-		MIN(d.first_seen), MAX(d.last_seen), d.verdict, COUNT(DISTINCT d.container),
+		MIN(d.first_seen), MAX(d.last_seen),
+		(SELECT l.verdict FROM dests l WHERE l.host = d.host AND l.direction = d.direction AND l.kind = d.kind
+			AND l.port = d.port AND l.proto = d.proto AND l.reply = d.reply ORDER BY l.last_seen DESC, l.id DESC LIMIT 1),
+		COUNT(DISTINCT d.container),
 		SUM(t.allowed), SUM(t.blocked), SUM(t.observed)
 		FROM dests d JOIN `+sp.table+` t ON t.dest = d.id
 		WHERE d.kind != ? AND (? = '' OR d.direction = ?) AND d.host LIKE ? ESCAPE '\' AND t.ts >= ?

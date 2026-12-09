@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -171,6 +172,7 @@ CREATE TABLE dests (
 	reason TEXT NOT NULL,
 	UNIQUE (container, direction, host, port, proto, reply)
 );
+CREATE INDEX dests_host ON dests (host);
 CREATE TABLE minutes (
 	dest INTEGER NOT NULL, ts INTEGER NOT NULL,
 	allowed INTEGER NOT NULL, blocked INTEGER NOT NULL, observed INTEGER NOT NULL,
@@ -236,6 +238,21 @@ func (s *Store) Close() error { return s.db.Close() }
 // destinations arrived between two writes.
 func (s *Store) Dropped() uint64 { return s.dropped.Load() }
 
+// exposes reports whether inbound ("8080/tcp", ...) holds port/proto,
+// without allocating: Observe runs under the hub lock for every event.
+func exposes(inbound []string, port uint16, proto string) bool {
+	for _, e := range inbound {
+		i := strings.IndexByte(e, '/')
+		if i < 0 || e[i+1:] != proto {
+			continue
+		}
+		if n, err := strconv.Atoi(e[:i]); err == nil && n == int(port) {
+			return true
+		}
+	}
+	return false
+}
+
 // Observe records one flow event. The tap hub calls it under its lock for
 // every event that passed the exclusions, so it only touches memory.
 func (s *Store) Observe(ev types.FlowEvent) {
@@ -256,7 +273,7 @@ func (s *Store) Observe(ev types.FlowEvent) {
 	default:
 		k.host = ev.DstIP
 	}
-	if known && ev.SrcPort != 0 && slices.Contains(c.Policy.Inbound, fmt.Sprintf("%d/%s", ev.SrcPort, ev.Protocol)) {
+	if known && ev.SrcPort != 0 && exposes(c.Policy.Inbound, ev.SrcPort, ev.Protocol) {
 		k.port, k.reply = ev.SrcPort, true
 	}
 	verdict := Allowed
