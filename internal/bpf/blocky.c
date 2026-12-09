@@ -746,8 +746,10 @@ static __always_inline int parse_sni(struct __sk_buff *skb, __u32 payload_off, c
 #undef LD_U8
 #undef LD_U16
 
-/* Callback context for bpf_loop. Rules are walked deny first, so the first
- * match decides: deny exact, deny suffix, allow exact, allow suffix. */
+/* Matcher state. Rules are walked deny first, so the first match decides:
+ * deny exact, deny suffix, allow exact, allow suffix. It lives in a per-CPU
+ * map like the DNS walkers, so the bpf_loop callback sees unknown scalars
+ * and its states converge. */
 struct match_ctx_t {
     char sni[NAME_BUF_LEN];
     __u32 sni_len; /* bytes in sni, at most NAME_BUF_LEN */
@@ -757,7 +759,15 @@ struct match_ctx_t {
     __u32 end_exact;
     __u8 trunc; /* sni is the tail of a longer name */
     __u8 found; /* MATCH_* */
+    __u8 _pad[2];
 };
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __type(key, __u32);
+    __type(value, struct match_ctx_t);
+    __uint(max_entries, 1);
+} match_scratch SEC(".maps");
 
 /* A suffix rule "example.com" (from *.example.com) matches example.com and
  * any name ending in ".example.com". */
@@ -781,8 +791,11 @@ static __always_inline int rule_matches(const struct match_ctx_t *ctx, const str
     return 1;
 }
 
-static long match_cb(__u32 index, struct match_ctx_t *ctx)
+static long match_cb(__u32 index, void *arg __unused)
 {
+    __u32 zero = 0;
+    struct match_ctx_t *ctx = bpf_map_lookup_elem(&match_scratch, &zero);
+    if (!ctx) return 1;
     struct rule_key_t k = {};
     __u8 verdict = MATCH_DENY;
     int suffix = 0;
@@ -816,26 +829,39 @@ static long match_cb(__u32 index, struct match_ctx_t *ctx)
     return 0;
 }
 
-/* match_names returns MATCH_DENY, MATCH_ALLOW or MATCH_NONE for an SNI as
- * parse_sni returned it (sni_len may carry SNI_TRUNC). */
-static __always_inline int match_names(const struct policy_meta_t *m, const char *sni, __u8 sni_len)
+/* match_names returns MATCH_DENY, MATCH_ALLOW or MATCH_NONE for the name in
+ * match_scratch. counts packs n_deny_exact, n_deny_suffix, n_exact and
+ * n_suffix, one byte each. Global (not inlined) so the verifier checks the
+ * rule walk once instead of on every path that reaches it. */
+__attribute__((noinline)) int match_names(__u32 gen, __u32 counts)
 {
-    struct match_ctx_t ctx = {};
-    ctx.gen = m->gen;
-    ctx.trunc = (sni_len & SNI_TRUNC) ? 1 : 0;
+    __u32 zero = 0;
+    struct match_ctx_t *ctx = bpf_map_lookup_elem(&match_scratch, &zero);
+    if (!ctx) return MATCH_NONE;
+    ctx->gen = gen;
+    ctx->found = MATCH_NONE;
+    ctx->end_deny_exact = counts & 0xff;
+    ctx->end_deny_suffix = ctx->end_deny_exact + ((counts >> 8) & 0xff);
+    ctx->end_exact = ctx->end_deny_suffix + ((counts >> 16) & 0xff);
+    __u32 total = ctx->end_exact + ((counts >> 24) & 0xff);
+    bpf_loop(total, match_cb, NULL, 0);
+    return ctx->found;
+}
+
+/* Puts a name as parse_sni returned it (sni_len may carry SNI_TRUNC) into
+ * match_scratch and matches it against m's rules. */
+static __always_inline int match_sni(const struct policy_meta_t *m, const char *sni, __u8 sni_len)
+{
+    __u32 zero = 0;
+    struct match_ctx_t *ctx = bpf_map_lookup_elem(&match_scratch, &zero);
+    if (!ctx) return MATCH_NONE;
+    __builtin_memcpy(ctx->sni, sni, NAME_BUF_LEN);
     __u32 n = sni_len & SNI_LEN_MASK;
-    if (n > NAME_BUF_LEN) n = NAME_BUF_LEN;
-    ctx.sni_len = n;
-    for (__u32 i = 0; i < NAME_BUF_LEN; i++) {
-        if (i >= n) break;
-        ctx.sni[i & NAME_BUF_MASK] = sni[i & NAME_BUF_MASK];
-    }
-    ctx.end_deny_exact = m->n_deny_exact;
-    ctx.end_deny_suffix = ctx.end_deny_exact + m->n_deny_suffix;
-    ctx.end_exact = ctx.end_deny_suffix + m->n_exact;
-    __u32 total = ctx.end_exact + m->n_suffix;
-    bpf_loop(total, match_cb, &ctx, 0);
-    return ctx.found;
+    ctx->sni_len = n > NAME_BUF_LEN ? NAME_BUF_LEN : n;
+    ctx->trunc = (sni_len & SNI_TRUNC) ? 1 : 0;
+    __u32 counts = (__u32)m->n_deny_exact | ((__u32)m->n_deny_suffix << 8) |
+                   ((__u32)m->n_exact << 16) | ((__u32)m->n_suffix << 24);
+    return match_names(m->gen, counts);
 }
 
 /* Insert a verdict into the connection-tracking map. Wrapped to keep the call
@@ -1089,7 +1115,7 @@ int blocky_egress(struct __sk_buff *skb)
             ct_put(&ck, VERDICT_DENY);
             return TC_ACT_SHOT;
         }
-        int r = match_names(m, sni_buf, sni_len);
+        int r = match_sni(m, sni_buf, sni_len);
         if (r == MATCH_DENY) {
             ct_put(&ck, VERDICT_DENY);
             emit(ifindex, sip, dip, sport, dport, proto, VERDICT_DENY, REASON_SNI_DENIED, sni_buf,

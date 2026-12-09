@@ -105,7 +105,8 @@ func TestPolicyCtl(t *testing.T) {
 		t.Errorf("label-owned: %+v", c)
 	}
 	c = h.policyCtl("new", dom("a.test"))
-	if c.State != "observed" || !c.Allow.On || c.Allow.Confirm != "" || !strings.Contains(c.Allow.Title, "observe mode") || c.Block.On {
+	if c.State != "observed" || !c.Allow.On || c.Allow.Confirm != "" || !strings.Contains(c.Allow.Title, "observe mode") ||
+		!c.Block.On || !strings.Contains(c.Block.Title, "Deny a.test") {
 		t.Errorf("no policy: %+v", c)
 	}
 	if c.Key != h.policyCtl("new", dom("a.test")).Key || c.Key == h.policyCtl("web", dom("a.test")).Key {
@@ -165,10 +166,22 @@ func TestPolicyRoutes(t *testing.T) {
 		t.Fatalf("after ip block: %+v", o)
 	}
 
+	body = ok("/rules/web/block", "domain:b.test")
+	if o, _ := store.Resolve("web"); !slices.Equal(o.Domains, []string{"b.test"}) || !slices.Equal(o.DeniedDomains, []string{"b.test"}) ||
+		!strings.Contains(body, `\&#34;dd\&#34;:[\&#34;b.test\&#34;]`) {
+		t.Fatalf("blocking the last allowed name denies it: %+v %s", o, body)
+	}
+	if c := h.policyCtl("web", configsrc.Target{Domain: "b.test"}); c.State != "denied" || !c.Allow.On || !strings.Contains(c.Allow.Title, "deny-list") || c.Block.On {
+		t.Errorf("denied control: %+v", c)
+	}
+	ok("/rules/web/allow", "domain:b.test")
+	if o, _ := store.Resolve("web"); len(o.DeniedDomains) != 0 || !slices.Equal(o.Domains, []string{"b.test"}) {
+		t.Fatalf("allow lifts the deny: %+v", o)
+	}
+
 	for target, want := range map[string]string{
-		"domain:b.test": "observe-only and allow everything",
-		"port:8080":     "53 and 443",
-		"ip:10.0.0.1":   "target must be",
+		"port:8080":   "53 and 443",
+		"ip:10.0.0.1": "target must be",
 	} {
 		verb := "block"
 		if strings.HasPrefix(target, "port") {

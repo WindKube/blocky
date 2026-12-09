@@ -17,8 +17,8 @@ type PolicyCtl struct {
 	Container string
 	Target    string
 	Label     string
-	// State is allowed, blocked, would-block (observe mode), observed (no
-	// rules) or invalid.
+	// State is allowed, blocked, denied (a deny rule, enforced in any mode),
+	// would-block (observe mode), observed (no allow rules) or invalid.
 	State string
 	Allow CtlAction
 	Block CtlAction
@@ -685,7 +685,7 @@ func stateText(s string) string {
 	case "would-block":
 		return "would block"
 	case "observed":
-		return "no rules"
+		return "no allow rules"
 	}
 	return s
 }

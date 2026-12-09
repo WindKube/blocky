@@ -53,6 +53,14 @@ const LabelKeyPorts = "blocky.allowed-ports"
 // LabelKeyCIDRs is the docker label carrying the destination CIDR allow-list.
 const LabelKeyCIDRs = "blocky.allowed-cidrs"
 
+// Deny labels: entries beat every allowed one and are enforced in observe
+// mode too.
+const (
+	LabelKeyDeniedDomains = "blocky.denied-https-domains"
+	LabelKeyDeniedPorts   = "blocky.denied-ports"
+	LabelKeyDeniedCIDRs   = "blocky.denied-cidrs"
+)
+
 // IsEnabled reports whether the given docker label value opts the container
 // in to blocky management. Accepted positive values are "true", "1", "yes"
 // (case-insensitive); everything else (including empty) means opted out.

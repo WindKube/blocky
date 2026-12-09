@@ -166,7 +166,7 @@ func TestPolicyCRUD(t *testing.T) {
 		{"POST", "/api/v1/policies", `{"name":"cache","allowed_ports":[6379]}`, 201},
 		{"PUT", "/api/v1/policies/db", `{"allowed_ports":[1]}`, 409},
 		{"DELETE", "/api/v1/policies/db", "", 409},
-		{"PUT", "/api/v1/policies/web", `{"allowed_https_domains":["*.google.com"]}`, 422},
+		{"PUT", "/api/v1/policies/web", `{"allowed_https_domains":["*.*.google.com"]}`, 422},
 		{"PUT", "/api/v1/policies/web", `{"allowed_ports":[70000]}`, 422},
 		{"PUT", "/api/v1/policies/web", `{"unknown":1}`, 422},
 		{"PUT", "/api/v1/policies/bad%20name", `{}`, 422},

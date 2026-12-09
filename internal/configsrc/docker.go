@@ -101,26 +101,47 @@ func FromLabels(c docker.Container) (Object, bool) {
 		return Object{}, false
 	}
 	o := Object{Name: c.Name, Origin: OriginDocker, Ref: shortID(c.ID)}
-	for _, d := range strings.Split(c.Labels[policy.LabelKeyDomains], ",") {
-		if d = strings.TrimSpace(d); d != "" {
-			o.Domains = append(o.Domains, d)
-			if strings.Contains(d, "*") {
-				o.Error = policy.LabelKeyDomains + ": " + ErrWildcard.Error()
-			}
+	fail := func(key string, err error) {
+		if err != nil && o.Error == "" {
+			o.Error = key + ": " + err.Error()
 		}
 	}
-	ports, err := policy.ParsePorts(c.Labels[policy.LabelKeyPorts])
-	if err != nil && o.Error == "" {
-		o.Error = policy.LabelKeyPorts + ": " + err.Error()
-	}
-	for _, p := range ports {
-		o.Ports = append(o.Ports, int(p))
-	}
-	cidrs := strings.Split(c.Labels[policy.LabelKeyCIDRs], ",")
-	if o.CIDRs, err = policy.ParseCIDRs(cidrs); err != nil && o.Error == "" {
-		o.Error = policy.LabelKeyCIDRs + ": " + err.Error()
-	}
+	var err error
+	o.Domains = labelDomains(c.Labels[policy.LabelKeyDomains])
+	o.Ports, err = labelPorts(c.Labels[policy.LabelKeyPorts])
+	fail(policy.LabelKeyPorts, err)
+	o.CIDRs, err = policy.ParseCIDRs(strings.Split(c.Labels[policy.LabelKeyCIDRs], ","))
+	fail(policy.LabelKeyCIDRs, err)
+	o.DeniedDomains = labelDomains(c.Labels[policy.LabelKeyDeniedDomains])
+	o.DeniedPorts, err = labelPorts(c.Labels[policy.LabelKeyDeniedPorts])
+	fail(policy.LabelKeyDeniedPorts, err)
+	o.DeniedCIDRs, err = policy.ParseCIDRs(strings.Split(c.Labels[policy.LabelKeyDeniedCIDRs], ","))
+	fail(policy.LabelKeyDeniedCIDRs, err)
 	return o, true
+}
+
+// labelDomains keeps the label's entries as written; Object.Policy
+// validates them.
+func labelDomains(v string) []string {
+	var out []string
+	for _, d := range strings.Split(v, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func labelPorts(v string) ([]int, error) {
+	ports, err := policy.ParsePorts(v)
+	out := make([]int, 0, len(ports))
+	for _, p := range ports {
+		out = append(out, int(p))
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	return out, err
 }
 
 func shortID(id string) string {

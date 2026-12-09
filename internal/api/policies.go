@@ -12,10 +12,13 @@ import (
 
 // PolicySpec is the writable part of a policy.
 type PolicySpec struct {
-	AllowedHTTPSDomains []string `json:"allowed_https_domains,omitempty" doc:"Exact TLS SNI names allowed on tcp/443. Empty: no SNI filtering." example:"www.google.com"`
+	AllowedHTTPSDomains []string `json:"allowed_https_domains,omitempty" doc:"TLS SNI names allowed on tcp/443: exact names, or *.example.com for example.com and every name under it. Empty: no SNI filtering." example:"www.google.com"`
 	AllowedPorts        []int    `json:"allowed_ports,omitempty" doc:"Destination ports allowed (tcp and udp). Empty: no port filtering." minimum:"1" maximum:"65535"`
 	AllowedCIDRs        []string `json:"allowed_cidrs,omitempty" doc:"IPv4 addresses or CIDR ranges any flow to which is allowed, whatever the port or SNI. A bare address is a /32. Host bits must be zero; 0.0.0.0/0 and IPv6 are rejected." example:"10.0.0.0/8"`
-	Observe             bool     `json:"observe,omitempty" doc:"Emit the flows the rules would drop instead of dropping them. A policy with no rules is always observe-only."`
+	DeniedHTTPSDomains  []string `json:"denied_https_domains,omitempty" doc:"TLS SNI names denied on tcp/443, exact or *.example.com. A deny beats any allow and applies in observe mode too." example:"gist.github.com"`
+	DeniedPorts         []int    `json:"denied_ports,omitempty" doc:"Destination ports denied (tcp and udp), whatever the other rules allow." minimum:"1" maximum:"65535"`
+	DeniedCIDRs         []string `json:"denied_cidrs,omitempty" doc:"IPv4 addresses or CIDR ranges denied, whatever the other rules allow." example:"10.0.0.0/24"`
+	Observe             bool     `json:"observe,omitempty" doc:"Emit the flows the allow rules would drop instead of dropping them; deny rules still drop. A policy with no allow rules is always observe-only."`
 }
 
 // PolicyObject is one container's policy as held by one config source.
@@ -24,7 +27,10 @@ type PolicyObject struct {
 	AllowedHTTPSDomains []string `json:"allowed_https_domains"`
 	AllowedPorts        []int    `json:"allowed_ports"`
 	AllowedCIDRs        []string `json:"allowed_cidrs"`
-	Observe             bool     `json:"observe" doc:"The rules are not enforced: every flow is allowed and emitted. Policies with no rules behave this way whatever this says."`
+	DeniedHTTPSDomains  []string `json:"denied_https_domains"`
+	DeniedPorts         []int    `json:"denied_ports"`
+	DeniedCIDRs         []string `json:"denied_cidrs"`
+	Observe             bool     `json:"observe" doc:"The allow rules are not enforced: every flow no deny rule drops is allowed and emitted. Policies with no allow rules behave this way whatever this says."`
 	Origin              string   `json:"origin" enum:"docker,file,api,ui" doc:"Source holding the policy: Docker labels, the YAML file, this API, or the dashboard (ui)."`
 	Ref                 string   `json:"ref,omitempty" doc:"Where the source keeps it: a file path or a container ID."`
 	Error               string   `json:"error,omitempty" doc:"Why the policy cannot be applied (only Docker labels can hold an invalid policy)."`
@@ -55,6 +61,9 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 			AllowedHTTPSDomains: append([]string{}, e.Domains...),
 			AllowedPorts:        append([]int{}, e.Ports...),
 			AllowedCIDRs:        append([]string{}, e.CIDRs...),
+			DeniedHTTPSDomains:  append([]string{}, e.DeniedDomains...),
+			DeniedPorts:         append([]int{}, e.DeniedPorts...),
+			DeniedCIDRs:         append([]string{}, e.DeniedCIDRs...),
 			Observe:             e.Observe,
 			Origin:              string(e.Origin),
 			Ref:                 e.Ref,
@@ -196,7 +205,8 @@ func registerPolicies(api huma.API, store *configsrc.Store, rec *reconciler.Reco
 }
 
 func object(name string, s PolicySpec) configsrc.Object {
-	return configsrc.Object{Name: name, Domains: s.AllowedHTTPSDomains, Ports: s.AllowedPorts, CIDRs: s.AllowedCIDRs, Observe: s.Observe}
+	return configsrc.Object{Name: name, Domains: s.AllowedHTTPSDomains, Ports: s.AllowedPorts, CIDRs: s.AllowedCIDRs,
+		DeniedDomains: s.DeniedHTTPSDomains, DeniedPorts: s.DeniedPorts, DeniedCIDRs: s.DeniedCIDRs, Observe: s.Observe}
 }
 
 func writeError(err error) error {

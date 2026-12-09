@@ -60,6 +60,8 @@ func (h *Handler) policyCtl(container string, t configsrc.Target) components.Pol
 	switch {
 	case cur.Error != "":
 		c.State = "invalid"
+	case cur.Denies(t):
+		c.State = "denied"
 	case !cur.HasRules():
 		c.State = "observed"
 	case passes:
@@ -99,8 +101,14 @@ func (h *Handler) action(cur configsrc.Object, found bool, t configsrc.Target, a
 	}
 	a := components.CtlAction{On: true}
 	switch {
-	case !found:
+	case !found && allow:
 		a.Title = "Allow " + label + ": creates a dashboard policy in observe mode, so nothing is blocked yet"
+	case !found:
+		a.Title = "Deny " + label + ": creates a dashboard policy in observe mode that blocks only what it denies"
+	case denyCount(next) > denyCount(cur):
+		a.Title = "Add " + label + " to the deny-list"
+	case denyCount(next) < denyCount(cur):
+		a.Title = "Remove " + label + " from the deny-list"
 	case allow:
 		a.Title = "Add " + label + " to the allow-list"
 	default:
@@ -127,6 +135,10 @@ func targetLabel(t configsrc.Target) string {
 	return ":" + strconv.Itoa(t.Port)
 }
 
+func denyCount(o configsrc.Object) int {
+	return len(o.DeniedDomains) + len(o.DeniedPorts) + len(o.DeniedCIDRs)
+}
+
 func edit(cur configsrc.Object, t configsrc.Target, allow bool) (configsrc.Object, error) {
 	if allow {
 		return cur.Allow(t)
@@ -140,13 +152,18 @@ type ruleSet struct {
 	Ports   []int    `json:"p,omitempty"`
 	CIDRs   []string `json:"c,omitempty"`
 	Observe bool     `json:"o,omitempty"`
+
+	DeniedDomains []string `json:"dd,omitempty"`
+	DeniedPorts   []int    `json:"dp,omitempty"`
+	DeniedCIDRs   []string `json:"dc,omitempty"`
 }
 
 func rulesJSON(o *configsrc.Object) string {
 	if o == nil {
 		return ""
 	}
-	b, _ := json.Marshal(ruleSet{Domains: o.Domains, Ports: o.Ports, CIDRs: o.CIDRs, Observe: o.Observe})
+	b, _ := json.Marshal(ruleSet{Domains: o.Domains, Ports: o.Ports, CIDRs: o.CIDRs, Observe: o.Observe,
+		DeniedDomains: o.DeniedDomains, DeniedPorts: o.DeniedPorts, DeniedCIDRs: o.DeniedCIDRs})
 	return string(b)
 }
 
@@ -158,13 +175,15 @@ func parseRules(s string) (*configsrc.Object, error) {
 	if err := json.Unmarshal([]byte(s), &r); err != nil {
 		return nil, fmt.Errorf("%w: %v", configsrc.ErrInvalid, err)
 	}
-	return &configsrc.Object{Domains: r.Domains, Ports: r.Ports, CIDRs: r.CIDRs, Observe: r.Observe}, nil
+	return &configsrc.Object{Domains: r.Domains, Ports: r.Ports, CIDRs: r.CIDRs, Observe: r.Observe,
+		DeniedDomains: r.DeniedDomains, DeniedPorts: r.DeniedPorts, DeniedCIDRs: r.DeniedCIDRs}, nil
 }
 
 // AllowTarget adds the posted target to a container's policy.
 func (h *Handler) AllowTarget(c *gin.Context) { h.editTarget(c, true) }
 
-// BlockTarget removes the posted target from a container's policy.
+// BlockTarget removes the posted target from a container's allow-list or
+// denies it.
 func (h *Handler) BlockTarget(c *gin.Context) { h.editTarget(c, false) }
 
 func (h *Handler) editTarget(c *gin.Context, allow bool) {
@@ -212,8 +231,11 @@ func changeNote(before *configsrc.Object, after configsrc.Object) string {
 	case after.Origin == configsrc.OriginAPI:
 		note = " Saved in its API policy."
 	}
-	if after.Enforced() {
+	switch {
+	case after.Enforced():
 		return note + " Enforced now: its open HTTPS connections were cut."
+	case after.HasDeny():
+		return note + " Observe mode: only its deny rules block; switch it to enforce on the Rules page."
 	}
 	return note + " Observe mode: nothing is blocked; switch it to enforce on the Rules page."
 }
@@ -261,8 +283,7 @@ func (h *Handler) toastError(c *gin.Context, name string, err error) {
 	var ro *configsrc.ReadOnlyError
 	switch {
 	case errors.As(err, &ro), errors.Is(err, errChanged), errors.Is(err, configsrc.ErrInvalid),
-		errors.Is(err, configsrc.ErrModeChange), errors.Is(err, configsrc.ErrLastRule),
-		errors.Is(err, configsrc.ErrNotListed), errors.Is(err, configsrc.ErrNoRules):
+		errors.Is(err, configsrc.ErrModeChange), errors.Is(err, configsrc.ErrDenied):
 	default:
 		h.log.Error().Err(err).Str("name", name).Msg("policy edit from live traffic failed")
 	}

@@ -1136,7 +1136,7 @@ button, input, select {
   background: var(--bg-sunken);
 }
 .pctl__state.is-allowed { color: var(--allow-2); background: var(--allow-bg); border-color: var(--allow-border); }
-.pctl__state.is-blocked, .pctl__state.is-invalid { color: var(--block); background: var(--block-bg); border-color: var(--block-border); }
+.pctl__state.is-blocked, .pctl__state.is-denied, .pctl__state.is-invalid { color: var(--block); background: var(--block-bg); border-color: var(--block-border); }
 .pctl__state.is-would-block { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
 .pctl__btn {
   width: 20px; height: 20px;
